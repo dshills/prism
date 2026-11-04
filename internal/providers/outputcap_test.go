@@ -30,6 +30,30 @@ func TestRefusedOutputLimit(t *testing.T) {
 			65536, 8192, true},
 		{"parenthesized cap", &requestError{status: 400, body: `{"error":{"message":"max_tokens too large (at most 16384)"}}`},
 			32768, 16384, true},
+		// A cued number wins over a larger one the refusal also quotes.
+		{"cued over larger", &requestError{status: 400, body: `{"error":{"message":"max_tokens: at most 8192 output tokens for this model; your prompt used 30,000 tokens"}}`},
+			65536, 8192, true},
+		{"cue after an earlier number", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 65536 > 64000, which is the maximum; the prompt has 40000 tokens"}}`},
+			65536, 64000, true},
+		// A cue must sit right before its number: a context window or rate
+		// limit quoted near cue words is not the cap.
+		{"context window near a cue word", &requestError{status: 400, body: `{"error":{"message":"max_tokens exceeds the output limit of 4096 (maximum context length 128000 tokens)"}}`},
+			200000, 4096, true},
+		{"rate limit before the cap", &requestError{status: 400, body: `{"error":{"message":"rate limit 1000 exceeded; max_tokens cap 4096"}}`},
+			65536, 4096, true},
+		{"rate limit with a loose cue word", &requestError{status: 400, body: `{"error":{"message":"rate limit is 1000 requests/min; max_tokens 4096"}}`},
+			65536, 4096, true},
+		{"cue across a newline", &requestError{status: 400, body: "max_tokens: maximum:\n8192\n(prompt 30000 tokens)"},
+			65536, 8192, true},
+		{"less-or-equal bound", &requestError{status: 400, body: `{"error":{"message":"max_tokens must be <= 8192 (prompt: 30000 tokens)"}}`},
+			65536, 8192, true},
+		// With no cue, the largest number below the request still stands.
+		{"uncued", &requestError{status: 400, body: `{"error":{"message":"max_tokens 65536 invalid for model, use 16384"}}`},
+			65536, 16384, true},
+		// Lowercasing can change byte lengths; the cue window must not
+		// shift or panic on such text.
+		{"non-ASCII before the number", &requestError{status: 400, body: "{\"error\":{\"message\":\"\u0130\u0130\u0130 İİİ max_tokens: at most 4096\"}}"},
+			8192, 4096, true},
 		{"unrelated 400 with numbers", &requestError{status: 400, body: `{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}`},
 			32768, 0, false},
 		{"names the field but no smaller number", &requestError{status: 400, body: `{"error":{"message":"max_tokens must be an integer"}}`},

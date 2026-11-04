@@ -137,12 +137,7 @@ func sendOptional(req ReviewRequest, schema *schemaSupport, effort *effortSuppor
 	send func(structured, withEffort bool) (ReviewResponse, error)) (ReviewResponse, error) {
 	structured, withEffort := schema.use(req.Output), effort.use(req.Effort)
 	resp, err := send(structured, withEffort)
-	if !refusedSchema(err) {
-		return resp, err
-	}
-	// A refused output limit is not the schema's or the effort's fault:
-	// sendCapped asks again within the limit the model named.
-	if _, ok := refusedOutputLimit(err, req.MaxTokens); ok {
+	if !refusedOptional(err, req.MaxTokens) {
 		return resp, err
 	}
 	type attempt struct{ structured, effort bool }
@@ -164,14 +159,23 @@ func sendOptional(req ReviewRequest, schema *schemaSupport, effort *effortSuppor
 			}
 			return resp, nil
 		}
-		if !refusedSchema(err) {
+		if !refusedOptional(err, req.MaxTokens) {
 			return resp, err
-		}
-		if _, ok := refusedOutputLimit(err, req.MaxTokens); ok {
-			return resp, err // as above: for sendCapped, not a field to drop
 		}
 	}
 	return resp, err
+}
+
+// refusedOptional reports whether err is a refusal that leaving out an
+// optional field could answer. A refused output limit is not one: it is not
+// the schema's or the effort's fault, and sendCapped asks again within the
+// limit the model named.
+func refusedOptional(err error, maxTokens int) bool {
+	if !refusedSchema(err) {
+		return false
+	}
+	_, limit := refusedOutputLimit(err, maxTokens)
+	return !limit
 }
 
 // requestError is a 4xx response other than auth and rate limits: the
