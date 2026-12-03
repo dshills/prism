@@ -18,8 +18,9 @@ type TokenUsage struct {
 	Model    string `json:"model"`
 	providers.Usage
 	// CostUSD estimates the cost in US dollars from the model's price per
-	// million tokens; absent when the price is not known. Cached input is
-	// counted at the full input price, so it is an upper bound.
+	// million tokens, or is the cost the provider reported; absent when
+	// neither is known. A price counts cached input at the full input price,
+	// so an estimate is an upper bound.
 	CostUSD *float64 `json:"costUSD,omitempty"`
 }
 
@@ -120,9 +121,16 @@ func priceOf(provider, model string, configured map[string]config.Price) (config
 	return config.Price{}, false
 }
 
-// priceTokens sets each entry's estimated cost where its price is known.
+// priceTokens sets each entry's estimated cost where its price is known. A
+// cost the provider reported for the calls (OpenRouter's) is the charge
+// itself, so it wins over a price.
 func priceTokens(tokens []TokenUsage, configured map[string]config.Price) {
 	for i, t := range tokens {
+		if t.CostReported {
+			cost := t.ReportedCostUSD
+			tokens[i].CostUSD = &cost
+			continue
+		}
 		p, ok := priceOf(t.Provider, t.Model, configured)
 		if !ok {
 			tokens[i].CostUSD = nil

@@ -16,7 +16,7 @@ import (
 const defaultOpenAIURL = "https://api.openai.com/v1/chat/completions"
 
 // OpenAI implements the Reviewer interface for OpenAI's API, and for other
-// services that speak it under their own name (Wafer).
+// services that speak it under their own name (Wafer, OpenRouter).
 type OpenAI struct {
 	name    string // "" is "openai"
 	apiKey  string
@@ -276,13 +276,20 @@ type openaiUsage struct {
 	CompletionTokensDetails struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details"`
+	// Cost is the call's charge in US dollars, which OpenRouter reports;
+	// nil when the response has none.
+	Cost *float64 `json:"cost"`
 }
 
 func (u openaiUsage) usage() Usage {
-	return Usage{
+	usage := Usage{
 		InputTokens:       u.PromptTokens,
 		OutputTokens:      u.CompletionTokens,
 		ReasoningTokens:   u.CompletionTokensDetails.ReasoningTokens,
 		CachedInputTokens: u.PromptTokensDetails.CachedTokens,
 	}
+	if u.Cost != nil {
+		usage.ReportedCostUSD, usage.CostReported = *u.Cost, true
+	}
+	return usage
 }

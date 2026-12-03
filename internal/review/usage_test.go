@@ -54,6 +54,41 @@ func TestTokensLine(t *testing.T) {
 	}
 }
 
+// A cost the provider reported is the charge, so it wins over any price,
+// and stands where no price is known.
+func TestPriceTokens_ReportedCost(t *testing.T) {
+	tokens := []TokenUsage{
+		{Provider: "openrouter", Model: "amazon/ergo-1.0", Usage: providers.Usage{InputTokens: 1000, OutputTokens: 100, ReportedCostUSD: 0.05, CostReported: true}},
+		{Provider: "openrouter", Model: "priced", Usage: providers.Usage{InputTokens: 1_000_000, ReportedCostUSD: 0.25, CostReported: true}},
+		{Provider: "openrouter", Model: "unpriced", Usage: providers.Usage{InputTokens: 10}},
+		// A free model reports a cost of 0: known, not missing.
+		{Provider: "openrouter", Model: "x/free", Usage: providers.Usage{InputTokens: 10, CostReported: true}},
+	}
+	priceTokens(tokens, map[string]config.Price{"openrouter:priced": {Input: 3, Output: 15}, "openrouter:x/free": {Input: 1, Output: 1}})
+	if c := tokens[0].CostUSD; c == nil || *c != 0.05 {
+		t.Errorf("no price, reported cost: %v, want 0.05", c)
+	}
+	if c := tokens[1].CostUSD; c == nil || *c != 0.25 {
+		t.Errorf("priced, reported cost: %v, want the reported 0.25, not the price's 3.00", c)
+	}
+	if tokens[2].CostUSD != nil {
+		t.Errorf("neither: %v, want no cost", *tokens[2].CostUSD)
+	}
+	if c := tokens[3].CostUSD; c == nil || *c != 0 {
+		t.Errorf("free call: %v, want a reported 0", c)
+	}
+	// Reported costs count as known, so the footer shows them.
+	if line := (Coverage{Tokens: []TokenUsage{tokens[0], tokens[3]}}).TokensLine(); !strings.Contains(line, "~$0.05") {
+		t.Errorf("TokensLine = %q, want the reported cost", line)
+	}
+	var sum providers.Usage
+	sum.Add(tokens[0].Usage)
+	sum.Add(tokens[1].Usage)
+	if sum.ReportedCostUSD != 0.30 {
+		t.Errorf("Add sums reported costs: %v", sum.ReportedCostUSD)
+	}
+}
+
 // Per-commit sums merge by model and add up the costs.
 func TestMergeTokens(t *testing.T) {
 	one, two := 1.0, 2.0

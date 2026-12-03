@@ -72,6 +72,20 @@ var knownModels = []modelInfo{
 			"Kimi-K3",
 		},
 	},
+	{
+		// OpenRouter routes hundreds of models; GET
+		// https://openrouter.ai/api/v1/models lists them.
+		Provider: "openrouter",
+		Models: []string{
+			"amazon/ergo-1.0",
+			"anthropic/claude-sonnet-5.5",
+			"openai/gpt-6.1-sol",
+			"google/gemini-3.5-flash",
+			"z-ai/glm-5.3",
+			"moonshotai/kimi-k3",
+			"deepseek/deepseek-v3.2",
+		},
+	},
 }
 
 var modelsListCmd = &cobra.Command{
@@ -119,6 +133,12 @@ var modelsDoctorCmd = &cobra.Command{
 			UserPrompt:   "ping",
 			MaxTokens:    10,
 		})
+		// A reasoning model spends the few tokens allowed thinking and is
+		// cut off before it says ok; it still answered, so it is configured
+		// and responding.
+		if providers.IsTruncated(err) {
+			err = nil
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 			if providers.IsAuthError(err) {

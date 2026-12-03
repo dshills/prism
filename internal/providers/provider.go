@@ -54,6 +54,12 @@ type Usage struct {
 	// CachedInputTokens is the part of InputTokens read from a prompt
 	// cache, where the provider reports it.
 	CachedInputTokens int `json:"cachedInput,omitempty"`
+	// ReportedCostUSD is what the call cost in US dollars, where the
+	// provider reports it (OpenRouter's usage.cost). It is the charge
+	// itself, so it wins over a price table's estimate. CostReported tells a
+	// free call (0, reported) from a provider that reports none.
+	ReportedCostUSD float64 `json:"-"`
+	CostReported    bool    `json:"-"`
 }
 
 // Add adds o to u.
@@ -62,6 +68,8 @@ func (u *Usage) Add(o Usage) {
 	u.OutputTokens += o.OutputTokens
 	u.ReasoningTokens += o.ReasoningTokens
 	u.CachedInputTokens += o.CachedInputTokens
+	u.ReportedCostUSD += o.ReportedCostUSD
+	u.CostReported = u.CostReported || o.CostReported
 }
 
 // CallsOf is how many model calls a Review made, from its response.
@@ -88,6 +96,8 @@ func New(provider, model string) (Reviewer, error) {
 		return NewOllama(model)
 	case "wafer":
 		return NewWafer(model)
+	case "openrouter":
+		return NewOpenRouter(model)
 	default:
 		return nil, fmt.Errorf("unknown provider: %s", provider)
 	}

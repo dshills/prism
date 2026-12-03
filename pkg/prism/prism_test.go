@@ -75,6 +75,7 @@ func TestIsSupportedProvider(t *testing.T) {
 		{"ollama", true},
 		{"lmstudio", true},
 		{"wafer", true},
+		{"openrouter", true},
 		// case-insensitive
 		{"ANTHROPIC", true},
 		{"OpenAI", true},

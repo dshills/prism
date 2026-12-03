@@ -26,18 +26,19 @@ func NewWafer(model string) (*OpenAI, error) {
 		name:    "wafer",
 		apiKey:  key,
 		model:   model,
-		baseURL: waferChatURL(os.Getenv("WAFER_API_URL")),
+		baseURL: chatURL(os.Getenv("WAFER_API_URL"), defaultWaferURL),
 		// Reasoning models can think for minutes before answering.
 		client: &http.Client{Timeout: 900 * time.Second},
 	}, nil
 }
 
-// waferChatURL is the chat completions endpoint for a WAFER_API_URL, which
-// may be the API's base ("https://pass.wafer.ai/v1") or the endpoint itself.
-func waferChatURL(base string) string {
+// chatURL is the chat completions endpoint for a configured API URL, which
+// may be the API's base ("https://pass.wafer.ai/v1") or the endpoint itself;
+// def is the base when none is configured.
+func chatURL(base, def string) string {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	if base == "" {
-		base = defaultWaferURL
+		base = def
 	}
 	if strings.HasSuffix(base, "/chat/completions") {
 		return base

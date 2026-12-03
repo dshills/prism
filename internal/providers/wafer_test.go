@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestWaferChatURL(t *testing.T) {
+func TestChatURL(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                          "https://pass.wafer.ai/v1/chat/completions",
 		"https://pass.wafer.ai/v1":  "https://pass.wafer.ai/v1/chat/completions",
@@ -15,8 +15,8 @@ func TestWaferChatURL(t *testing.T) {
 		"https://proxy.example/v1/chat/completions": "https://proxy.example/v1/chat/completions",
 		" http://localhost:8080/v1 ":                "http://localhost:8080/v1/chat/completions",
 	} {
-		if got := waferChatURL(in); got != want {
-			t.Errorf("waferChatURL(%q) = %q, want %q", in, got, want)
+		if got := chatURL(in, defaultWaferURL); got != want {
+			t.Errorf("chatURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

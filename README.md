@@ -9,7 +9,7 @@ Prism is **diff-centric** — it reviews only what changed, not your entire repo
 ## Features
 
 - **6 review modes**: unstaged, staged, commit, range, snippet, and full codebase
-- **5 LLM providers**: Anthropic, OpenAI, Google Gemini, Wafer (hosted open models such as GLM and DeepSeek), and Ollama/LMStudio (local)
+- **6 LLM providers**: Anthropic, OpenAI, Google Gemini, Wafer (hosted open models such as GLM and DeepSeek), OpenRouter (hundreds of models behind one key), and Ollama/LMStudio (local)
 - **4 output formats**: text, JSON, markdown (PR-comment-ready), and SARIF v2.1.0 — all carry AI provenance (provider/model per finding plus a top-level `_provenance` list) so downstream dashboards can distinguish AI findings from deterministic-analyzer output
 - **Multi-model compare mode**: run multiple models in parallel and see consensus vs. unique findings
 - **Secret redaction**: API keys, JWTs, private keys, and database credentials are automatically replaced with `[REDACTED]` before being sent to any provider
@@ -326,6 +326,8 @@ Example `config.json`:
 | `GEMINI_API_KEY` | Gemini provider |
 | `WAFER_API_KEY` | Wafer provider |
 | `WAFER_API_URL` | Wafer API base URL (default `https://pass.wafer.ai/v1`) |
+| `OPENROUTER_API_KEY` | OpenRouter provider |
+| `OPENROUTER_API_URL` | OpenRouter API base URL (default `https://openrouter.ai/api/v1`) |
 
 ## Accepting Findings
 
@@ -477,16 +479,17 @@ prism review staged --rules rules.json
 | Gemini | `GEMINI_API_KEY` | gemini-3-flash-preview, gemini-3-pro-preview, gemini-2.5-flash, gemini-2.5-pro |
 | Ollama | — | llama3.3, llama3.2, llama3.1, codellama, qwen2.5-coder, deepseek-coder-v2 |
 | Wafer | `WAFER_API_KEY` | GLM-5.3, GLM-5.3-Flash, DeepSeek-V4.1-Flash, DeepSeek-V4-Pro, Kimi-K3, and the rest of Wafer's catalog |
+| OpenRouter | `OPENROUTER_API_KEY` | amazon/ergo-1.0, anthropic/claude-sonnet-5.5, openai/gpt-6.1-sol, google/gemini-3.5-flash, z-ai/glm-5.3, moonshotai/kimi-k3, and the rest of OpenRouter's catalog |
 
 ### Structured Output
 
-Prism asks every provider for its findings in the provider's structured-output mode, constrained to a JSON schema: `response_format` for OpenAI and Wafer (and OpenAI-compatible servers through the `ollama` provider), `output_config.format` for Anthropic, and `responseSchema` for Gemini. Responses are therefore always valid JSON with valid severities and categories, and the repair call for malformed output is rarely needed. An endpoint that doesn't support it is detected on its first refusal and asked in plain JSON from then on. The live check is `go test -tags integration -run TestStructuredOutputLive ./internal/review`.
+Prism asks every provider for its findings in the provider's structured-output mode, constrained to a JSON schema: `response_format` for OpenAI, Wafer and OpenRouter (and OpenAI-compatible servers through the `ollama` provider), `output_config.format` for Anthropic, and `responseSchema` for Gemini. Responses are therefore always valid JSON with valid severities and categories, and the repair call for malformed output is rarely needed. An endpoint that doesn't support it is detected on its first refusal and asked in plain JSON from then on. The live check is `go test -tags integration -run TestStructuredOutputLive ./internal/review`.
 
 ### Token Usage and Cost
 
 Every report includes what the review cost in tokens, by model, under `coverage.tokens`: input (including any read from a prompt cache), output (including hidden reasoning), and the cached and reasoning parts where the provider reports them. Text and markdown add a footer line such as `Tokens: 12,400 in (8,000 cached) / 1,830 out (900 reasoning) — ~$0.06`.
 
-The cost is an estimate, shown only when every model's price is known. Cached input is counted at the full input price, so it's an upper bound. Claude models have built-in prices (Anthropic's API rates as of 2026-09-25), and Ollama is free. Set others, or override a built-in price, in US dollars per million tokens:
+The cost is shown only when every model's cost is known. OpenRouter reports what each call cost, so its cost is the actual charge. For other providers it's an estimate from the model's price: cached input is counted at the full input price, so it's an upper bound. Claude models have built-in prices (Anthropic's API rates as of 2026-09-25), and Ollama is free. Set others, or override a built-in price, in US dollars per million tokens:
 
 ```json
 { "prices": { "openai:gpt-6.1-sol": { "input": 3.0, "output": 12.0 } } }
@@ -561,6 +564,24 @@ prism review staged --provider wafer --model DeepSeek-V4.1-Flash --reasoning-eff
   - Each model takes a subset of those levels. Wafer refuses other values (`minimal`, for example), and prism then reviews without an effort.
 - **Cost:** Wafer's prices are per account and its catalog changes, so prism has none built in. To get a cost estimate, set them in `prices` (US dollars per million tokens), for example `"wafer:GLM-5.3": { "input": 0.30, "output": 3.00 }`.
 - **Limits:** Wafer doesn't publish rate limits. Prism's defaults are 60 requests a minute and 8 at once; change them with `rateLimitRpm` and `maxConcurrency`.
+
+### OpenRouter
+
+[OpenRouter](https://openrouter.ai) routes one OpenAI-style API to hundreds of models from many vendors, with one key and one bill:
+
+```bash
+export OPENROUTER_API_KEY="your-key-here"
+prism review staged --provider openrouter --model amazon/ergo-1.0
+prism review staged --provider openrouter --model anthropic/claude-sonnet-5.5 --reasoning-effort high
+```
+
+- **Models:** use any id from OpenRouter's catalog, in its `vendor/model` form (`curl https://openrouter.ai/api/v1/models` lists them).
+- **Endpoint:** `OPENROUTER_API_URL` overrides the endpoint. It takes the API's base (`https://openrouter.ai/api/v1`) or the full `/chat/completions` URL.
+- **Request settings:** findings are asked for as structured output (`response_format` with a JSON schema).
+  - `--reasoning-effort` is sent as `reasoning_effort`, which OpenRouter passes on to the model.
+  - A model that takes neither refuses it, and prism asks again without it.
+- **Cost:** each response reports what the call cost, so the cost in the report is the actual charge, with no `prices` to set. A free model's calls report $0.
+- **Limits:** OpenRouter limits requests per account and per model. Prism's defaults are 60 requests a minute and 8 at once; change them with `rateLimitRpm` and `maxConcurrency`.
 
 ## Privacy & Security
 
