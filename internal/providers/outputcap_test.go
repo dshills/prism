@@ -64,6 +64,25 @@ func TestRefusedOutputLimit(t *testing.T) {
 			65536, 4096, true},
 		{"long rate clause", &requestError{status: 400, body: `{"error":{"message":"max_tokens exceeds cap 4096; rate limit for your account is at most 10000"}}`},
 			65536, 4096, true},
+		// A number on the right of "<" with a number on its left is only
+		// compared with, usually the one requested; it is never the cap.
+		{"comparison with the request", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 4096 < 65536"}}`},
+			65536, 4096, true},
+		{"rate per numeric interval", &requestError{status: 400, body: `{"error":{"message":"max_tokens exceeds cap 4096; account limit of 10000 tokens per 1 minute"}}`},
+			65536, 4096, true},
+		{"rate per seconds", &requestError{status: 400, body: `{"error":{"message":"max_tokens exceeds cap 4096 (limit of 30000 tokens / 60 seconds)"}}`},
+			65536, 4096, true},
+		// A cap after a rate limit in the same clause is still the cap.
+		{"cap after a rate limit", &requestError{status: 400, body: `{"error":{"message":"rate limit of 1000 requests and max_tokens cap 4096"}}`},
+			65536, 4096, true},
+		{"comma after a number ends its clause", &requestError{status: 400, body: `{"error":{"message":"rate limit of 1000, max_tokens is limited to 4096"}}`},
+			65536, 4096, true},
+		{"rate interval is not a cap", &requestError{status: 400, body: `{"error":{"message":"max_tokens: account limit 10000 tokens per 3600 seconds; cap 4096"}}`},
+			65536, 4096, true},
+		{"right side of a comparison", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 4096 < 8192"}}`},
+			65536, 4096, true},
+		{"rate whose subject is max_tokens", &requestError{status: 400, body: `{"error":{"message":"max_tokens cap 4096; rate limit for max_tokens is at most 10000"}}`},
+			65536, 4096, true},
 		{"requests per minute", &requestError{status: 400, body: `{"error":{"message":"max_tokens is limited to 16000 for this tier (up to 30000 requests per day)"}}`},
 			65536, 16000, true},
 		// With no cue, the largest number below the request still stands.

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -72,7 +73,10 @@ var limitCues = []string{"at most", "up to", "maximum", "maximum of", "maximum i
 // says nothing about the number itself.
 var (
 	rateBefore = regexp.MustCompile(`\brate\b`)
-	rateUnits  = regexp.MustCompile(`^\s*(tokens?\s*)?(requests\b|rpm\b|rps\b|rpd\b|tpm\b|per (minute|second|hour|day)\b|/\s*(min|minute|s|sec|second|hour|day)\b)`)
+	rateUnits  = regexp.MustCompile(`^\s*(tokens?\s*)?(requests\b|rpm\b|rps\b|rpd\b|tpm\b|(per|/)\s*(\d+)?\s*(min|minutes?|s|secs?|seconds?|hours?|days?)\b)`)
+	// newSubject before an output-limit field in a rate's clause means the
+	// field starts a statement of its own: "... and max_tokens cap 4096".
+	newSubject = regexp.MustCompile(`\b(and|but|while|whereas)\b`)
 )
 
 // cueWindow is how far before a number its cue may start.
@@ -106,18 +110,35 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 		exclusive[m[2]] = true
 	}
 	cued, largest := 0, 0
+	clause, prevEnd := 0, 0 // where the current number's clause starts; the last number's end
+	skip := map[int]bool{}  // start offsets of numbers that belong to a rate
 	for _, m := range limitNumber.FindAllStringIndex(re.body, -1) {
+		for m[1] > m[0] && re.body[m[1]-1] == ',' {
+			m[1]-- // "4096, then" ends a clause at the comma, not inside the number
+		}
+		if i := strings.LastIndexAny(re.body[prevEnd:m[0]], ";,."); i >= 0 {
+			clause = prevEnd + i + 1
+		}
+		prevEnd = m[1]
 		n, err := strconv.Atoi(strings.ReplaceAll(re.body[m[0]:m[1]], ",", ""))
-		if err != nil {
+		if err != nil || skip[m[0]] {
 			continue
 		}
 		// Offsets are into body: lowercasing can change byte lengths, so
-		// only the windows around the number are lowercased.
+		// only the text around the number is lowercased. The rate check
+		// reads the number's whole clause; the cue must sit right before
+		// the number.
 		before := strings.ToLower(re.body[max(0, m[0]-cueWindow):m[0]])
 		after := strings.ToLower(re.body[m[1]:min(len(re.body), m[1]+cueWindow)])
-		// The rate check reads the number's whole clause, however long; the
-		// cue must sit right before the number.
-		if isRate(strings.ToLower(re.body[:m[0]]), after) {
+		if isRate(strings.ToLower(re.body[clause:m[0]]), after) {
+			// A rate's interval ("per 3600 seconds") is part of the rate.
+			if u := rateUnits.FindStringSubmatchIndex(after); u != nil && u[8] >= 0 {
+				skip[m[1]+u[8]] = true
+			}
+			continue
+		}
+		// In "4096 < 8192" the number right of "<" is only compared with.
+		if comparedLess(before) {
 			continue
 		}
 		isCued := exclusive[m[0]] || hasCue(before)
@@ -138,19 +159,51 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 	return best, best > 0
 }
 
+// lessLeft reports whether the text before a number ends in "<" or "<=",
+// and if so, whether a number stands on the other side of it.
+func lessLeft(before string) (less, numeric bool) {
+	before = strings.TrimRight(before, " \t\r\n:=")
+	if !strings.HasSuffix(before, "<") {
+		return false, false
+	}
+	left := strings.TrimRight(strings.TrimSuffix(before, "<"), " \t\r\n")
+	return true, left != "" && left[len(left)-1] >= '0' && left[len(left)-1] <= '9'
+}
+
 // strictLess reports whether the text before a number ends in "<" but not
-// "<=": a strict bound, which the number itself does not meet.
+// "<=", after a word: "max_tokens must be < 8192" is a strict bound the
+// number itself does not meet.
 func strictLess(before string) bool {
-	return strings.HasSuffix(strings.TrimRight(before, " \t\r\n:"), "<")
+	less, numeric := lessLeft(before)
+	return less && !numeric && !strings.HasSuffix(strings.TrimRight(before, " \t\r\n:"), "<=")
+}
+
+// comparedLess reports whether the number is the right side of a
+// comparison with another number, "4096 < 65536": the larger side, usually
+// the amount requested, and never the cap.
+func comparedLess(before string) bool {
+	less, numeric := lessLeft(before)
+	return less && numeric
 }
 
 // isRate reports whether the text around a number marks it as a rate or
-// request limit: the clause before it, or the words right after it.
-func isRate(before, after string) bool {
-	if i := strings.LastIndexAny(before, ";,."); i >= 0 {
-		before = before[i+1:]
+// request limit: "rate" in the number's clause, unless an output-limit field
+// starts a statement of its own after it ("rate limit of 1000 requests and
+// max_tokens cap 4096" leaves the 4096 a cap, while "rate limit for
+// max_tokens is at most 10000" is still a rate), or a rate unit right after
+// the number.
+func isRate(clause, after string) bool {
+	if all := rateBefore.FindAllStringIndex(clause, -1); len(all) > 0 {
+		rest := clause[all[len(all)-1][1]:]
+		starts := slices.ContainsFunc(outputLimitFields, func(f string) bool {
+			i := strings.Index(rest, f)
+			return i >= 0 && newSubject.MatchString(rest[:i])
+		})
+		if !starts {
+			return true
+		}
 	}
-	return rateBefore.MatchString(before) || rateUnits.MatchString(after)
+	return rateUnits.MatchString(after)
 }
 
 // hasCue reports whether the text just before a number ends in one of
