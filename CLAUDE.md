@@ -21,7 +21,7 @@ go test -run TestFuncName ./internal/review  # Run a single test
 
 The project follows a diff-centric pipeline:
 
-1. **CLI** (`internal/cli/`) — Cobra-based command parsing. Subcommands: `review` (unstaged/staged/commit/range/snippet/codebase), `config` (init/set/show), `models` (list/doctor), `cache` (show/clear), `baseline` (add/remove/show), `findings` (confirm/dismiss/stats: verdicts that calibrate later findings, `internal/review/feedback.go`), `hook`, `github`, `version`.
+1. **CLI** (`internal/cli/`) — Cobra-based command parsing. Subcommands: `review` (unstaged/staged/commit/range/snippet/codebase), `config` (init/set/show), `models` (list/doctor), `cache` (show/clear), `baseline` (add/remove/show), `findings` (confirm/dismiss/stats: verdicts that calibrate later findings, `internal/review/feedback.go`), `hook`, `github`, `eval` (compare models on the built-in corpus, `internal/eval`), `version`.
 2. **Git Context** (`internal/gitctx/`) — Extracts diffs from git for all 5 review modes, applies path include/exclude filters, leaves out files not worth reviewing (`autoexclude.go`: lockfiles, generated code by header, minified assets, snapshots, deletions; listed in `DiffResult.Excluded`), truncates at max-diff-bytes.
 3. **Secret Redaction** (`internal/redact/`) — Regex-based detection of API keys, JWTs, private keys, AWS patterns, GitHub/Slack/Anthropic/OpenAI tokens. Path-based redaction also supported.
 4. **Review Engine** (`internal/review/`) — Contains core types (Finding, Report, Severity, etc.), prompt assembly, LLM response JSON parsing, one repair pass on invalid response, stable finding ID generation. Automatically chunks large diffs (>100KB) into per-file chunks reviewed in parallel (bounded concurrency of 4), then merges/deduplicates findings. Includes compare mode (`compare.go`) for multi-model review with fuzzy finding matching, and rules pack support (`rules.go`) for severity overrides, focus areas, and required checks.
@@ -29,6 +29,8 @@ The project follows a diff-centric pipeline:
 6. **Output** (`internal/output/`) — Text, JSON, Markdown (PR-comment-friendly with collapsible sections), and SARIF v2.1.0 formatters. All support `--out` file or stdout.
 7. **Config** (`internal/config/`) — Merges config with precedence: CLI flags > env vars > config file > defaults. Supports `config init/set/show`.
 8. **Cache** (`internal/cache/`) — File-based cache with SHA-256 hashed keys, TTL expiration, and stats. Stores redacted review responses only. Cache dir: `$XDG_CACHE_HOME/prism`.
+
+9. **Eval** (`internal/eval/`) — `prism eval` compares models on a corpus of seeded-bug changes and correct controls, embedded from `internal/eval/testdata/corpus` (`cases.json` plus each case's `before/` and `after/` trees; a Go case's `go.mod` is stored as `go.mod.txt`). Each case is committed in a scratch repository and reviewed with `review.Run` as `prism review commit HEAD` would be, with the cache, baseline, rules, fallback and severity floor off. A finding catches a bug when it is near the bug's anchor line and names one of its keywords (`score.go`). `TestCorpus` checks every case builds, adds its anchors and vets.
 
 Entry point: `cmd/prism/main.go`
 

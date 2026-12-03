@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -44,4 +46,58 @@ func chatURL(base, def string) string {
 		return base
 	}
 	return base + "/chat/completions"
+}
+
+// ModelPrice is a model's price in US dollars per million tokens.
+type ModelPrice struct {
+	Input  float64
+	Output float64
+}
+
+// WaferPrices reads every model's price from Wafer's catalog (GET /models
+// on WAFER_API_URL's base), keyed by lowercased model id since Wafer
+// matches ids without regard to case. Wafer's responses carry no cost, so
+// this is how a cost is known for its models.
+func WaferPrices(ctx context.Context) (map[string]ModelPrice, error) {
+	key := os.Getenv("WAFER_API_KEY")
+	if key == "" {
+		return nil, fmt.Errorf("WAFER_API_KEY environment variable is not set")
+	}
+	base := strings.TrimSuffix(chatURL(os.Getenv("WAFER_API_URL"), defaultWaferURL), "/chat/completions")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("wafer models: %s", resp.Status)
+	}
+	var list struct {
+		Data []struct {
+			ID    string `json:"id"`
+			Wafer struct {
+				// Pricing is nil for a model the catalog prices not at
+				// all; a free model lists zeros.
+				Pricing *struct {
+					Input  float64 `json:"input_cents_per_million"`
+					Output float64 `json:"output_cents_per_million"`
+				} `json:"pricing"`
+			} `json:"wafer"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return nil, fmt.Errorf("wafer models: %w", err)
+	}
+	prices := make(map[string]ModelPrice, len(list.Data))
+	for _, m := range list.Data {
+		if p := m.Wafer.Pricing; p != nil {
+			prices[strings.ToLower(m.ID)] = ModelPrice{Input: p.Input / 100, Output: p.Output / 100}
+		}
+	}
+	return prices, nil
 }

@@ -12,6 +12,7 @@ Prism is **diff-centric** — it reviews only what changed, not your entire repo
 - **6 LLM providers**: Anthropic, OpenAI, Google Gemini, Wafer (hosted open models such as GLM and DeepSeek), OpenRouter (hundreds of models behind one key), and Ollama/LMStudio (local)
 - **4 output formats**: text, JSON, markdown (PR-comment-ready), and SARIF v2.1.0 — all carry AI provenance (provider/model per finding plus a top-level `_provenance` list) so downstream dashboards can distinguish AI findings from deterministic-analyzer output
 - **Multi-model compare mode**: run multiple models in parallel and see consensus vs. unique findings
+- **Model evaluation**: `prism eval` ranks models on a built-in corpus of seeded bugs by bugs caught, false positives, time and cost
 - **Secret redaction**: API keys, JWTs, private keys, and database credentials are automatically replaced with `[REDACTED]` before being sent to any provider
 - **Rules packs**: customize severity overrides, focus areas, and required checks, globally or for parts of the repository (`sets` with `paths` globs)
 - **Language guidance**: the prompt carries review guidance for the languages a chunk covers (Go, Python, JS/TS, Rust, Java, C/C++, Shell, SQL), including each one's common false positives
@@ -184,6 +185,7 @@ prism review staged --fail-on high
 | `prism findings stats` | Show confirm rates by category |
 | `prism github <pr>` | Review a pull request and post the findings as a PR review (`--dry-run`) |
 | `prism github post-comments` | Post an existing report as a PR review (`--pr`, `--report`, `--ids`, `--skip-ids`) |
+| `prism eval` | Compare models on the built-in corpus of seeded bugs (`--models`, `--efforts`, `--runs`, `--dry-run`, `--list-cases`) |
 | `prism hook install` | Install git pre-commit hook |
 | `prism hook uninstall` | Remove git pre-commit hook |
 | `prism version` | Print version |
@@ -582,6 +584,31 @@ prism review staged --provider openrouter --model anthropic/claude-sonnet-5.5 --
   - A model that takes neither refuses it, and prism asks again without it.
 - **Cost:** each response reports what the call cost, so the cost in the report is the actual charge, with no `prices` to set. A free model's calls report $0.
 - **Limits:** OpenRouter limits requests per account and per model. Prism's defaults are 60 requests a minute and 8 at once; change them with `rateLimitRpm` and `maxConcurrency`.
+
+## Choosing a Model
+
+`prism eval` reviews a built-in corpus with each model and ranks them. The corpus has 16 changes holding 25 seeded bugs, in Go, Python and TypeScript, plus 2 correct changes:
+
+```bash
+prism eval --models wafer:GLM-5.3@low,openrouter:amazon/ergo-1.0,anthropic:claude-sonnet-5-5
+prism eval --models wafer:GLM-5.3,wafer:DeepSeek-V4.1-Flash --efforts none,low,high --runs 2
+prism eval --dry-run --models openrouter:amazon/ergo-1.0   # how many reviews, without any calls
+```
+
+- **Models:** `provider:model`, optionally `@effort`. `--efforts` tries each model given without an `@effort` at each listed level (`default` is the model's own). With no `--models`, your configured provider, model and effort are evaluated.
+- **The corpus:** the bugs are of these kinds:
+  - concurrency (races, deadlocks, leaked goroutines);
+  - security (SQL injection, path traversal, a missing ownership check);
+  - resource leaks and ignored errors;
+  - off-by-ones, unit and overflow mistakes, and async bugs.
+
+  `--list-cases` lists the cases and `--cases` picks some. Each case is committed to a scratch repository and reviewed as `prism review commit HEAD` would review it. The cache, baseline, rules, fallback and severity floor are off, so the model alone is measured.
+- **Scoring:** a bug is caught when a finding near its line names it. The 2 correct changes are controls, and a medium or high finding on one is a false positive.
+- **Report:** text by default, or `--format json|markdown` and `--out`. It has a table ranked by bugs caught, then false positives, failures and cost. Under the table are picks (the most accurate, and the fastest and cheapest of the models within 10 points of it), the bugs each model missed, and any failed reviews. Progress goes to stderr.
+- **Cost:** what OpenRouter reports, `prices` or built-in prices, and for Wafer its catalog's prices. A model whose cost isn't known shows "—".
+- **Runs:** models vary from run to run, so `--runs 2` or more gives steadier numbers. With few runs, a difference of one bug is noise.
+- **Limits:** `--parallel` reviews run at once (default 4), within each provider's rate limits. `--timeout` (default 15m) fails a review that takes longer, so one stalled model can't hold up the rest. Every review is a billed call.
+- **Exit codes:** 0 when every review completed, 5 when some failed, 4 when all did.
 
 ## Privacy & Security
 

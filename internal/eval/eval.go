@@ -1,0 +1,458 @@
+package eval
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dshills/prism/internal/config"
+	"github.com/dshills/prism/internal/gitctx"
+	"github.com/dshills/prism/internal/providers"
+	"github.com/dshills/prism/internal/review"
+)
+
+// Spec is a model to evaluate, at a reasoning effort ("" for the model's
+// own default).
+type Spec struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Effort   string `json:"effort,omitempty"`
+}
+
+// String is the spec as ParseSpec reads it: provider:model[@effort].
+func (s Spec) String() string {
+	out := s.Provider + ":" + s.Model
+	if s.Effort != "" {
+		out += "@" + s.Effort
+	}
+	return out
+}
+
+// ParseSpec reads "provider:model" or "provider:model@effort". The provider
+// ends at the first ':' (OpenRouter ids such as "x/y:free" keep theirs) and
+// the effort starts at the last '@'.
+func ParseSpec(s string) (Spec, error) {
+	provider, model, ok := strings.Cut(strings.TrimSpace(s), ":")
+	if !ok || provider == "" || model == "" {
+		return Spec{}, fmt.Errorf("model %q: want provider:model or provider:model@effort", s)
+	}
+	spec := Spec{Provider: strings.ToLower(provider), Model: model}
+	if i := strings.LastIndex(model, "@"); i >= 0 {
+		spec.Model, spec.Effort = model[:i], strings.ToLower(model[i+1:])
+		if spec.Model == "" || spec.Effort == "" {
+			return Spec{}, fmt.Errorf("model %q: want provider:model@effort", s)
+		}
+		if err := config.CheckEffort(spec.Effort); err != nil {
+			return Spec{}, fmt.Errorf("model %q: %w", s, err)
+		}
+	}
+	return spec, nil
+}
+
+// Options is what to evaluate and how.
+type Options struct {
+	Specs []Spec
+	// Cases are the case IDs to run; empty runs them all.
+	Cases []string
+	// Runs is how many times each model reviews each case (default 1).
+	Runs int
+	// Parallel is how many reviews are in flight at once (default 4).
+	Parallel int
+	// Timeout bounds each review; one that runs over fails, so a stalled
+	// model cannot hold up the rest. 0 is no limit.
+	Timeout time.Duration
+	// Config is the base configuration: prices, limits and diff settings.
+	// Each review sets its own provider, model and effort, and leaves out
+	// what would change what is measured (see reviewConfig).
+	Config config.Config
+	// Progress, when set, is told of each review as it finishes, one call
+	// at a time.
+	Progress func(done, total int, r Result)
+	// review runs one review; nil is review.Run. Tests replace it.
+	review func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error)
+}
+
+// Result is one review of one case.
+type Result struct {
+	Spec
+	Case     string `json:"case"`
+	Run      int    `json:"run"`
+	WallMs   int64  `json:"wallMs"`
+	LLMCalls int    `json:"llmCalls"`
+	providers.Usage
+	// CostUSD is the review's cost, reported or estimated from prices; nil
+	// when it is not known.
+	CostUSD *float64 `json:"costUSD,omitempty"`
+	// Caught and Missed are bug IDs; CaughtBlocking are the caught bugs
+	// whose finding was medium or high.
+	Caught         []string `json:"caught"`
+	CaughtBlocking []string `json:"caughtBlocking"`
+	Missed         []string `json:"missed"`
+	// Extra counts the findings that caught no seeded bug; FalsePositives
+	// the medium and high ones on a control case.
+	Extra          int              `json:"extra"`
+	FalsePositives int              `json:"falsePositives"`
+	Discarded      int              `json:"discarded"`
+	Complete       bool             `json:"complete"`
+	Skipped        []review.Skip    `json:"skipped,omitempty"`
+	Error          string           `json:"error,omitempty"`
+	Findings       []review.Finding `json:"findings"`
+}
+
+// Failed reports whether the review errored or did not cover the case.
+func (r Result) Failed() bool { return r.Error != "" || !r.Complete }
+
+// Summary is one model over every case and run.
+type Summary struct {
+	Spec
+	Reviews        int     `json:"reviews"`
+	Failed         int     `json:"failed"`
+	Expected       int     `json:"expected"`
+	Caught         int     `json:"caught"`
+	CaughtBlocking int     `json:"caughtBlocking"`
+	Recall         float64 `json:"recall"`
+	Extra          int     `json:"extra"`
+	FalsePositives int     `json:"falsePositives"`
+	Controls       int     `json:"controls"`
+	MedianMs       int64   `json:"medianMs"`
+	MaxMs          int64   `json:"maxMs"`
+	providers.Usage
+	// CostUSD is the total cost; nil when any review's cost is unknown.
+	CostUSD *float64 `json:"costUSD,omitempty"`
+	// Missed counts each missed bug's misses over the runs.
+	Missed map[string]int `json:"missed"`
+}
+
+// Report is an evaluation's outcome.
+type Report struct {
+	GeneratedAt time.Time `json:"generatedAt"`
+	Cases       []Case    `json:"cases"`
+	Runs        int       `json:"runs"`
+	// Summaries are ranked: most bugs caught, then fewest false positives
+	// and failures, then cheapest.
+	Summaries []Summary `json:"summaries"`
+	Results   []Result  `json:"results"`
+}
+
+// Bugs is how many bugs the evaluated cases seed.
+func (r *Report) Bugs() int {
+	n := 0
+	for _, c := range r.Cases {
+		n += len(c.Bugs)
+	}
+	return n
+}
+
+// SelectCases is the corpus cases named by ids, in corpus order; all of them
+// when ids is empty.
+func SelectCases(ids []string) ([]Case, error) {
+	all, err := LoadCorpus()
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return all, nil
+	}
+	var out []Case
+	for _, id := range ids {
+		i := slices.IndexFunc(all, func(c Case) bool { return c.ID == id })
+		if i < 0 {
+			return nil, fmt.Errorf("no case %q in the corpus", id)
+		}
+		if !slices.ContainsFunc(out, func(c Case) bool { return c.ID == id }) {
+			out = append(out, all[i])
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Case) int {
+		return slices.IndexFunc(all, func(c Case) bool { return c.ID == a.ID }) -
+			slices.IndexFunc(all, func(c Case) bool { return c.ID == b.ID })
+	})
+	return out, nil
+}
+
+// Run evaluates every spec on every case. It builds each case in a scratch
+// repository (removed afterwards) first, then runs the reviews. A review
+// that fails is a Result with Error set, not an error; Run returns an error
+// only when it cannot evaluate at all. When ctx is canceled the reviews not
+// yet finished fail, and the report covers what was done.
+func Run(ctx context.Context, opts Options) (*Report, error) {
+	if len(opts.Specs) == 0 {
+		return nil, fmt.Errorf("no models to evaluate")
+	}
+	cases, err := SelectCases(opts.Cases)
+	if err != nil {
+		return nil, err
+	}
+	runs, parallel := max(opts.Runs, 1), max(opts.Parallel, 1)
+	if opts.Parallel == 0 {
+		parallel = 4
+	}
+	reviewFn := opts.review
+	if reviewFn == nil {
+		reviewFn = review.Run
+	}
+
+	tmp, err := os.MkdirTemp("", "prism-eval-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	diffOpts := DiffOptions(opts.Config)
+	diffs := make(map[string]gitctx.DiffResult, len(cases))
+	for _, c := range cases {
+		dir := filepath.Join(tmp, c.ID)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := Materialize(ctx, c, dir); err != nil {
+			return nil, err
+		}
+		if diffs[c.ID], err = CaseDiff(ctx, dir, diffOpts); err != nil {
+			return nil, fmt.Errorf("%s: %w", c.ID, err)
+		}
+	}
+
+	opts.Config.Prices = withCatalogPrices(ctx, opts.Config.Prices, opts.Specs)
+
+	type job struct {
+		spec Spec
+		c    Case
+		run  int
+	}
+	var jobs []job
+	for _, s := range opts.Specs {
+		for _, c := range cases {
+			for r := 1; r <= runs; r++ {
+				jobs = append(jobs, job{s, c, r})
+			}
+		}
+	}
+	// One throttle per provider: models on the same provider share its
+	// rate limit and its cap on calls in flight, however many run at once.
+	throttles := map[string]*review.Throttle{}
+	for _, s := range opts.Specs {
+		if throttles[s.Provider] == nil {
+			throttles[s.Provider] = review.NewThrottle(reviewConfig(opts.Config, s, tmp))
+		}
+	}
+	results := make([]Result, len(jobs))
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		done int
+	)
+	sem := make(chan struct{}, parallel)
+	for i, j := range jobs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			cfg := reviewConfig(opts.Config, j.spec, tmp)
+			rctx := review.WithThrottle(ctx, throttles[j.spec.Provider])
+			if opts.Timeout > 0 {
+				var cancel context.CancelFunc
+				rctx, cancel = context.WithTimeout(rctx, opts.Timeout)
+				defer cancel()
+			}
+			r := evaluate(rctx, reviewFn, cfg, j.spec, j.c, j.run, diffs[j.c.ID])
+			mu.Lock()
+			defer mu.Unlock()
+			results[i] = r
+			done++
+			if opts.Progress != nil {
+				opts.Progress(done, len(jobs), r)
+			}
+		}()
+	}
+	wg.Wait()
+
+	return &Report{
+		GeneratedAt: time.Now().UTC(),
+		Cases:       cases,
+		Runs:        runs,
+		Summaries:   Summarize(results, opts.Specs),
+		Results:     results,
+	}, nil
+}
+
+// reviewConfig is base set up to review as spec, and nothing else: no
+// cache (every review is a real call), no baseline, rules, fallback,
+// compare or second opinion, and no severity floor, so the model alone is
+// measured. Calibration reads its feedback log from the cache dir, which is
+// a fresh one under tmp.
+func reviewConfig(base config.Config, spec Spec, tmp string) config.Config {
+	cfg := base
+	cfg.Provider, cfg.Model, cfg.ReasoningEffort = spec.Provider, spec.Model, spec.Effort
+	cfg.Compare, cfg.Fallback, cfg.ConfirmBlocking = nil, "", ""
+	cfg.MinSeverity, cfg.RulesFile, cfg.BaselineFile = "", "", "none"
+	cfg.Cache.Enabled = false
+	cfg.Cache.Dir = filepath.Join(tmp, ".cache")
+	return cfg
+}
+
+func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error),
+	cfg config.Config, spec Spec, c Case, run int, diff gitctx.DiffResult) Result {
+	r := Result{Spec: spec, Case: c.ID, Run: run, Caught: []string{}, CaughtBlocking: []string{}, Missed: []string{}, Findings: []review.Finding{}}
+	start := time.Now()
+	report, err := reviewFn(ctx, diff, cfg)
+	r.WallMs = time.Since(start).Milliseconds()
+	if err != nil {
+		r.Error = err.Error()
+		for _, b := range c.Bugs {
+			r.Missed = append(r.Missed, b.ID)
+		}
+		return r
+	}
+	known, cost := true, 0.0
+	for _, t := range report.Coverage.Tokens {
+		r.Add(t.Usage)
+		if t.CostUSD == nil {
+			known = false
+		} else {
+			cost += *t.CostUSD
+		}
+	}
+	if known {
+		r.CostUSD = &cost
+	}
+	r.LLMCalls = report.Coverage.LLMCalls
+	r.Complete = report.Coverage.Complete
+	r.Skipped = report.Coverage.Skipped
+	r.Discarded = len(report.Discarded)
+	r.Findings = report.Findings
+
+	m := Score(c, report.Findings)
+	for _, b := range c.Bugs {
+		f, ok := m.Caught[b.ID]
+		if !ok {
+			r.Missed = append(r.Missed, b.ID)
+			continue
+		}
+		r.Caught = append(r.Caught, b.ID)
+		if review.SeverityRank(f.Severity) >= review.SeverityRank(review.SeverityMedium) {
+			r.CaughtBlocking = append(r.CaughtBlocking, b.ID)
+		}
+	}
+	r.Extra = len(m.Extra)
+	r.FalsePositives = m.FalsePositives(c)
+	return r
+}
+
+// Summarize totals results by spec, in specs' order before ranking.
+func Summarize(results []Result, specs []Spec) []Summary {
+	byKey := map[Spec]*Summary{}
+	walls := map[Spec][]int64{}
+	for _, s := range specs {
+		if byKey[s] == nil {
+			byKey[s] = &Summary{Spec: s, Missed: map[string]int{}, CostUSD: new(float64)}
+		}
+	}
+	for _, r := range results {
+		s := byKey[r.Spec]
+		if s == nil {
+			continue
+		}
+		s.Reviews++
+		if r.Failed() {
+			s.Failed++
+		}
+		s.Expected += len(r.Caught) + len(r.Missed)
+		if len(r.Caught)+len(r.Missed) == 0 {
+			s.Controls++
+		}
+		s.Caught += len(r.Caught)
+		s.CaughtBlocking += len(r.CaughtBlocking)
+		s.Extra += r.Extra
+		s.FalsePositives += r.FalsePositives
+		s.MaxMs = max(s.MaxMs, r.WallMs)
+		s.Add(r.Usage)
+		if s.CostUSD != nil && r.CostUSD != nil {
+			*s.CostUSD += *r.CostUSD
+		} else {
+			s.CostUSD = nil
+		}
+		for _, id := range r.Missed {
+			s.Missed[id]++
+		}
+		walls[r.Spec] = append(walls[r.Spec], r.WallMs)
+	}
+	var out []Summary
+	for _, spec := range specs {
+		s := byKey[spec]
+		if s == nil || s.Reviews == 0 {
+			continue
+		}
+		byKey[spec] = nil // a spec listed twice is summarized once
+		if s.Expected > 0 {
+			s.Recall = float64(s.Caught) / float64(s.Expected)
+		}
+		w := walls[spec]
+		slices.Sort(w)
+		s.MedianMs = w[len(w)/2]
+		if len(w)%2 == 0 {
+			s.MedianMs = (w[len(w)/2-1] + w[len(w)/2]) / 2
+		}
+		out = append(out, *s)
+	}
+	slices.SortStableFunc(out, func(a, b Summary) int {
+		return cmp.Or(
+			cmp.Compare(b.Recall, a.Recall),
+			cmp.Compare(a.FalsePositives, b.FalsePositives),
+			cmp.Compare(a.Failed, b.Failed),
+			compareCost(a.CostUSD, b.CostUSD),
+		)
+	})
+	return out
+}
+
+// compareCost orders known costs cheapest first, and unknown ones last.
+func compareCost(a, b *float64) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return 1
+	case b == nil:
+		return -1
+	}
+	return cmp.Compare(*a, *b)
+}
+
+// waferPrices reads Wafer's catalog; tests replace it.
+var waferPrices = providers.WaferPrices
+
+// withCatalogPrices is configured plus the catalog price of each Wafer
+// model that has none configured: Wafer reports no cost per call, so
+// without it a Wafer model's cost would be unknown. A catalog that cannot
+// be read leaves the cost unknown. configured itself is not changed.
+func withCatalogPrices(ctx context.Context, configured map[string]config.Price, specs []Spec) map[string]config.Price {
+	prices := maps.Clone(configured)
+	if prices == nil {
+		prices = map[string]config.Price{}
+	}
+	var catalog map[string]providers.ModelPrice
+	for _, s := range specs {
+		key := s.Provider + ":" + s.Model
+		if _, ok := prices[key]; ok || s.Provider != "wafer" {
+			continue
+		}
+		if catalog == nil {
+			var err error
+			if catalog, err = waferPrices(ctx); err != nil || catalog == nil {
+				return prices
+			}
+		}
+		if p, ok := catalog[strings.ToLower(s.Model)]; ok {
+			prices[key] = config.Price{Input: p.Input, Output: p.Output}
+		}
+	}
+	return prices
+}

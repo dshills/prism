@@ -194,7 +194,7 @@ func Load(overrides map[string]string) (Config, error) {
 	if err := checkSeverityLevel("minSeverity", cfg.MinSeverity); err != nil {
 		return Config{}, err
 	}
-	if err := checkEffort(cfg.ReasoningEffort); err != nil {
+	if err := CheckEffort(cfg.ReasoningEffort); err != nil {
 		return Config{}, err
 	}
 	if err := checkModelSpec("confirmBlocking", cfg.ConfirmBlocking); err != nil {
@@ -216,8 +216,8 @@ func checkModelSpec(key, v string) error {
 	return nil
 }
 
-// checkEffort rejects a reasoning effort no provider has (empty is unset).
-func checkEffort(v string) error {
+// CheckEffort rejects a reasoning effort no provider has (empty is unset).
+func CheckEffort(v string) error {
 	switch v {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
 		return nil
@@ -511,7 +511,7 @@ func SetField(cfg *Config, key, value string) error {
 		}
 		cfg.ConfirmBlocking = value
 	case "reasoningEffort":
-		if err := checkEffort(value); err != nil {
+		if err := CheckEffort(value); err != nil {
 			return err
 		}
 		cfg.ReasoningEffort = value

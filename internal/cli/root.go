@@ -41,6 +41,7 @@ func Run() int {
 	rootCmd.AddCommand(findingsCmd)
 	rootCmd.AddCommand(hookCmd)
 	rootCmd.AddCommand(githubCmd)
+	rootCmd.AddCommand(evalCmd)
 	rootCmd.AddCommand(versionCmd)
 
 	if err := rootCmd.Execute(); err != nil {

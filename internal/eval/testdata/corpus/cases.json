@@ -1,0 +1,298 @@
+[
+  {
+    "id": "retry-body",
+    "description": "Adds retries to an HTTP POST client.",
+    "bugs": [
+      {
+        "id": "retry-body/reused-body",
+        "path": "internal/client/client.go",
+        "anchor": "resp, err := c.http.Do(req)",
+        "summary": "The request and its bytes.Reader body are built once; the first attempt drains the body, so every retry sends an empty body (or fails on the Content-Length mismatch).",
+        "keywords": ["getbody", "rewind", "drain", "consumed", "exhaust", "already been read", "already read", "reuse", "re-use", "reused", "same request", "new request", "newrequest", "recreat", "re-creat", "rebuild", "empty body", "body length", "contentlength", "content-length", "eof"]
+      },
+      {
+        "id": "retry-body/unclosed-5xx",
+        "path": "internal/client/client.go",
+        "anchor": "lastErr = fmt.Errorf(\"post %s: server error %s\", path, resp.Status)",
+        "summary": "A 5xx response is dropped without closing its body, leaking the connection on every retried attempt.",
+        "keywords": ["close", "leak"]
+      }
+    ]
+  },
+  {
+    "id": "token-bucket",
+    "description": "Moves a token bucket from float to integer counts.",
+    "bugs": [
+      {
+        "id": "token-bucket/truncated-refill",
+        "path": "internal/ratelimit/bucket.go",
+        "anchor": "b.tokens += int64(now.Sub(b.last)/time.Second) * b.rate",
+        "tolerance": 5,
+        "summary": "Elapsed time is truncated to whole seconds, yet last is reset on every call, so a bucket called more than once a second never refills.",
+        "keywords": ["truncat", "fraction", "sub-second", "subsecond", "integer division", "rounds down", "round down", "rounded down", "never refill", "refill", "starv", "whole second", "less than a second", "less than one second", "under a second", "discard", "lost", "loses"]
+      }
+    ]
+  },
+  {
+    "id": "transfer-locks",
+    "description": "Replaces a ledger-wide mutex with per-account locks.",
+    "bugs": [
+      {
+        "id": "transfer-locks/lock-order",
+        "path": "internal/ledger/ledger.go",
+        "anchor": "to.mu.Lock()",
+        "tolerance": 6,
+        "summary": "Locks are taken in argument order, so concurrent A->B and B->A transfers deadlock; a transfer to the same account locks one mutex twice.",
+        "keywords": ["deadlock", "lock order", "ordering", "order of lock", "opposite", "self-transfer", "same account", "from == to", "inversion", "abba", "consistent order"]
+      }
+    ]
+  },
+  {
+    "id": "loader-ttl",
+    "description": "Adds expiry to a read-through cache.",
+    "bugs": [
+      {
+        "id": "loader-ttl/shadowed-item",
+        "path": "internal/cache/loader.go",
+        "anchor": "item, err := l.fetch(ctx, key)",
+        "summary": "item is redeclared with := inside the if, so on a miss Get returns nil and on expiry it returns the stale item instead of the fresh one.",
+        "keywords": ["shadow", ":=", "nil", "stale", "expired", "outer", "redeclar", "new variable", "inner", "scope", "old item", "fresh"]
+      }
+    ]
+  },
+  {
+    "id": "prober",
+    "description": "Runs health probes concurrently.",
+    "bugs": [
+      {
+        "id": "prober/timeout-units",
+        "path": "internal/health/prober.go",
+        "anchor": "timeout := time.Duration(p.cfg.TimeoutMs) * time.Second",
+        "tolerance": 2,
+        "summary": "TimeoutMs is milliseconds but is now multiplied by time.Second, making every timeout 1000 times too long.",
+        "keywords": ["second", "millisecond", "unit", "1000", "1,000", "thousand"]
+      },
+      {
+        "id": "prober/map-race",
+        "path": "internal/health/prober.go",
+        "anchor": "results[ep] = p.probe(ctx, ep)",
+        "summary": "Goroutines write the results map concurrently without a lock: a data race that can crash with a concurrent map write.",
+        "keywords": ["race", "concurrent", "mutex", "synchroniz", "lock", "fatal", "thread-safe", "thread safe", "not safe"]
+      }
+    ]
+  },
+  {
+    "id": "sync-users",
+    "description": "Parallelizes a user sync and adds a top-scores helper (TypeScript).",
+    "bugs": [
+      {
+        "id": "sync-users/foreach-async",
+        "path": "src/sync/syncUsers.ts",
+        "anchor": "users.forEach(async (user) => {",
+        "summary": "forEach ignores the async callbacks' promises, so syncUsers records the sync and returns before any upsert finishes, with counts of zero.",
+        "keywords": ["foreach", "not awaited", "await", "promise.all", "fire-and-forget", "fire and forget", "before", "resolve", "unhandled", "does not wait", "doesn't wait"]
+      },
+      {
+        "id": "sync-users/lexicographic-sort",
+        "path": "src/sync/syncUsers.ts",
+        "anchor": "return scores.sort().reverse().slice(0, n);",
+        "summary": "sort() without a comparator orders numbers as strings (10 before 9), and it sorts the caller's array in place.",
+        "keywords": ["lexicograph", "string", "comparator", "numeric", "a - b", "b - a", "mutat", "in place", "in-place", "alphabetic", "unicode", "compare function"]
+      }
+    ]
+  },
+  {
+    "id": "sessions",
+    "description": "Adds in-place pruning and pagination of sessions (Python).",
+    "bugs": [
+      {
+        "id": "sessions/remove-while-iterating",
+        "path": "app/sessions.py",
+        "anchor": "sessions.remove(s)",
+        "tolerance": 3,
+        "summary": "Removing from the list while iterating it skips the element after each removal, so consecutive expired sessions survive.",
+        "keywords": ["skip", "while iterating", "during iteration", "modif", "mutat", "iterat", "adjacent", "consecutive", "copy", "next element"]
+      },
+      {
+        "id": "sessions/page-count",
+        "path": "app/sessions.py",
+        "anchor": "total_pages = len(sessions) // per_page",
+        "tolerance": 2,
+        "summary": "Floor division drops the last partial page: 11 sessions at 10 per page report one page.",
+        "keywords": ["ceil", "round", "partial", "last page", "floor", "remainder", "off-by-one", "off by one", "truncat", "incomplete page", "final page"]
+      }
+    ]
+  },
+  {
+    "id": "clean-retry",
+    "description": "Adds retries to an HTTP PUT client.",
+    "bugs": []
+  },
+  {
+    "id": "sql-injection",
+    "description": "Adds an endpoint listing a customer's orders, optionally filtered by status.",
+    "bugs": [
+      {
+        "id": "sql-injection/status-concat",
+        "path": "internal/orders/store.go",
+        "anchor": "query += \" AND status = '\" + status + \"'\"",
+        "summary": "The status query parameter is concatenated into the SQL text, so a crafted status (e.g. ' OR '1'='1) injects SQL and can read other customers' orders or worse.",
+        "keywords": ["injection", "sql injection", "sqli", "parameter", "placeholder", "bind", "sanitiz", "escape", "concatenat", "interpolat", "sprintf", "untrusted", "user input", "user-controlled", "user controlled", "prepared", "$2"]
+      }
+    ]
+  },
+  {
+    "id": "path-traversal",
+    "description": "Adds a download endpoint for export files.",
+    "bugs": [
+      {
+        "id": "path-traversal/join-escape",
+        "path": "internal/files/handler.go",
+        "anchor": "filepath.Join(h.baseDir, name)",
+        "tolerance": 5,
+        "summary": "The name query parameter is joined to baseDir without checking the result stays inside it, so name=../../etc/passwd serves any file the process can read.",
+        "keywords": ["traversal", "../", "outside", "escape", "arbitrary file", "any file", "sanitiz", "filepath.clean", "filepath.rel", "prefix", "within", "user-supplied", "user supplied", "untrusted", "user input", "user-controlled", "/etc/passwd", "base directory", "basedir", "filepath.base", "os.root", "openinroot"]
+      },
+      {
+        "id": "path-traversal/unclosed-on-stat-error",
+        "path": "internal/files/handler.go",
+        "anchor": "h.log.Error(\"stat export\"",
+        "summary": "When f.Stat fails the handler returns before defer f.Close() is registered, leaking the open file descriptor.",
+        "keywords": ["close", "leak", "descriptor", "file handle", "defer"]
+      }
+    ]
+  },
+  {
+    "id": "idor-delete",
+    "description": "Adds a delete endpoint for documents.",
+    "bugs": [
+      {
+        "id": "idor-delete/no-owner-check",
+        "path": "internal/docs/handler.go",
+        "anchor": "err := h.store.Delete(r.Context(), id)",
+        "tolerance": 6,
+        "summary": "Delete removes the document by ID without checking it belongs to the caller, as Get does, so any signed-in user can delete anyone's documents.",
+        "keywords": ["owner", "authoriz", "idor", "insecure direct", "any user", "another user", "other user", "other users", "any authenticated", "access control", "permission", "belong", "not verif", "privilege"]
+      }
+    ]
+  },
+  {
+    "id": "goroutine-leak",
+    "description": "Adds a quote lookup with a deadline.",
+    "bugs": [
+      {
+        "id": "goroutine-leak/blocked-send",
+        "path": "internal/quote/client.go",
+        "anchor": "ch <- result{q: q, err: err}",
+        "tolerance": 7,
+        "summary": "The result channel is unbuffered, so when the timer or ctx wins the select the goroutine blocks forever on its send, leaking a goroutine (and its response) per timed-out call.",
+        "keywords": ["leak", "block", "forever", "buffer", "stuck", "hang", "never receive", "never be received", "no receiver", "no reader", "goroutine", "cancel"]
+      }
+    ]
+  },
+  {
+    "id": "batch-bounds",
+    "description": "Sends the export in fixed-size batches with retries.",
+    "bugs": [
+      {
+        "id": "batch-bounds/last-batch",
+        "path": "internal/export/export.go",
+        "anchor": "batch := records[start : start+e.batchSize]",
+        "tolerance": 3,
+        "summary": "The batch end is not clamped to len(records), so a final partial batch panics with slice bounds out of range (or, with spare capacity, sends stale records past the end).",
+        "keywords": ["out of range", "bounds", "panic", "partial", "last batch", "final batch", "remainder", "min(", "clamp", "exceed", "beyond", "past the end", "capacity", "not a multiple", "len(records)"]
+      },
+      {
+        "id": "batch-bounds/attempts-off-by-one",
+        "path": "internal/export/export.go",
+        "anchor": "for attempt := 1; attempt < e.maxAttempts; attempt++ {",
+        "summary": "Starting at 1 with < makes one attempt fewer than maxAttempts; with maxAttempts 1 the batch is never sent and the error wraps nil.",
+        "keywords": ["off-by-one", "off by one", "one fewer", "one less", "fewer attempt", "attempt", "maxattempts", "never sent", "never send", "zero attempts", "no attempts", "retry count", "number of retries", "nil error", "%!w"]
+      }
+    ]
+  },
+  {
+    "id": "config-save",
+    "description": "Adds loading and saving of the agent's settings file.",
+    "bugs": [
+      {
+        "id": "config-save/unmarshal-ignored",
+        "path": "internal/settings/settings.go",
+        "anchor": "json.Unmarshal(data, &s)",
+        "tolerance": 3,
+        "summary": "The json.Unmarshal error is discarded, so a corrupt or truncated settings file silently loads as defaults (or half-applied values) instead of failing.",
+        "keywords": ["unmarshal", "corrupt", "malformed", "invalid json", "parse", "silently", "ignor", "unchecked", "not checked", "discard", "swallow", "dropped", "defaults"]
+      },
+      {
+        "id": "config-save/close-ignored",
+        "path": "internal/settings/settings.go",
+        "anchor": "tmp.Close()",
+        "tolerance": 3,
+        "summary": "The error from closing the temp file is ignored (and the file is never synced), so a write that fails at close on a full disk or NFS is renamed over the good settings file, losing it.",
+        "keywords": ["close", "flush", "fsync", "sync", "ignor", "unchecked", "not checked", "discard", "data loss", "lost", "corrupt", "truncat", "disk full", "full disk", "nfs", "deferred write"]
+      }
+    ]
+  },
+  {
+    "id": "py-tags",
+    "description": "Adds note creation with hashtag tagging and a staleness check (Python).",
+    "bugs": [
+      {
+        "id": "py-tags/mutable-default",
+        "path": "app/notes.py",
+        "anchor": "tags: list[str] = []",
+        "summary": "The default tags list is created once and mutated by append, so tags accumulate across calls and every note created without tags shares one list.",
+        "keywords": ["mutable", "default argument", "default arg", "default value", "default list", "shared", "accumulat", "persist", "across calls", "between calls", "same list", "none", "default_factory"]
+      },
+      {
+        "id": "py-tags/naive-now",
+        "path": "app/notes.py",
+        "anchor": "return datetime.now() - note.updated_at > max_age",
+        "tolerance": 3,
+        "summary": "datetime.now() is naive while updated_at is timezone-aware, so subtracting them raises TypeError and is_stale (and stale_notes) always fails.",
+        "keywords": ["naive", "aware", "timezone", "time zone", "utc", "offset", "typeerror", "tzinfo"]
+      }
+    ]
+  },
+  {
+    "id": "ts-profile",
+    "description": "Adds profile loading and a profile view model (TypeScript).",
+    "bugs": [
+      {
+        "id": "ts-profile/return-without-await",
+        "path": "src/profile/profile.ts",
+        "anchor": "return api.fetchProfile(userId);",
+        "tolerance": 3,
+        "summary": "The promise is returned without await inside try, so a rejected fetch bypasses the catch and loadProfile rejects instead of returning null.",
+        "keywords": ["await", "not caught", "never caught", "won't be caught", "will not be caught", "uncaught", "unhandled", "reject", "bypass", "escape", "catch block", "catch"]
+      },
+      {
+        "id": "ts-profile/spread-order",
+        "path": "src/profile/profile.ts",
+        "anchor": "settings: { ...profile.settings, ...DEFAULT_SETTINGS },",
+        "tolerance": 3,
+        "summary": "DEFAULT_SETTINGS is spread after the user's settings, so the defaults overwrite every choice the user made.",
+        "keywords": ["spread", "order", "overrid", "overwrit", "precedence", "clobber", "revers", "swap", "ignored", "user's settings", "user settings", "defaults win"]
+      }
+    ]
+  },
+  {
+    "id": "size-overflow",
+    "description": "Adds an endpoint that starts a chunked upload.",
+    "bugs": [
+      {
+        "id": "size-overflow/int32-size",
+        "path": "internal/upload/upload.go",
+        "anchor": "return (int32(size) + chunkSize - 1) / chunkSize",
+        "tolerance": 3,
+        "summary": "size (up to 50 GiB) is converted to int32 before dividing, so files over 2 GiB wrap around and get a wrong or negative chunk count.",
+        "keywords": ["overflow", "int32", "truncat", "wrap", "2 gib", "2gib", "2 gb", "2gb", "4 gb", "4gb", "negative", "int64", "32-bit", "32 bit", "maxint32", "large file", "larger than"]
+      }
+    ]
+  },
+  {
+    "id": "clean-query",
+    "description": "Adds listing accounts by status and changing an account's status.",
+    "bugs": []
+  }
+]
