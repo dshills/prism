@@ -16,7 +16,7 @@ import (
 	"github.com/dshills/prism/internal/review"
 )
 
-const Version = "0.8.2"
+const Version = "0.9.0"
 
 type Report = review.Report
 type Finding = review.Finding
