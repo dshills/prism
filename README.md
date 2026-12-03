@@ -587,7 +587,7 @@ prism review staged --provider openrouter --model anthropic/claude-sonnet-5.5 --
 
 ## Choosing a Model
 
-`prism eval` reviews a built-in corpus with each model and ranks them. The corpus has 16 changes holding 25 seeded bugs, in Go, Python and TypeScript, plus 2 correct changes:
+`prism eval` reviews a built-in corpus with each model and ranks them. The corpus has 31 changes holding 40 seeded bugs, in Go, Python and TypeScript, plus 3 correct changes. 25 of the bugs are easy and 15 are hard:
 
 ```bash
 prism eval --models wafer:GLM-5.3@low,openrouter:amazon/ergo-1.0,anthropic:claude-sonnet-5-5
@@ -603,8 +603,15 @@ prism eval --dry-run --models openrouter:amazon/ergo-1.0   # how many reviews, w
   - off-by-ones, unit and overflow mistakes, and async bugs.
 
   `--list-cases` lists the cases and `--cases` picks some. Each case is committed to a scratch repository and reviewed as `prism review commit HEAD` would review it. The cache, baseline, rules, fallback and severity floor are off, so the model alone is measured.
-- **Scoring:** a bug is caught when a finding near its line names it. The 2 correct changes are controls, and a medium or high finding on one is a false positive.
-- **Report:** text by default, or `--format json|markdown` and `--out`. It has a table ranked by bugs caught, then false positives, failures and cost. Under the table are picks (the most accurate, and the fastest and cheapest of the models within 10 points of it), the bugs each model missed, and any failed reviews. Progress goes to stderr.
+- **Tiers:** easy cases are small changes with well-known bugs. Hard cases need more:
+  - subtle language semantics;
+  - connecting two files;
+  - checking code against its own documented rule;
+  - finding one bug in a large, mostly correct diff.
+
+  `--tier easy|hard` runs one tier, and the report scores each tier.
+- **Scoring:** a bug is caught when a finding near its line names it. Precision is the share of a model's findings on buggy cases that caught a seeded bug, so a model that flags everything ranks below one that flags what matters. The correct changes are controls, and a medium or high finding on one is a false positive.
+- **Report:** text by default, or `--format json|markdown` and `--out`. It has a table ranked by F1, which combines bugs caught (recall) with precision, so a model can't top it by flagging everything. Bugs caught, precision, false positives, time and cost each have their own column. Under the table are picks (the best overall, the one that caught the most bugs if that's another model, and the fastest and cheapest within 0.10 F1 of the best), the bugs each model missed, and any failed reviews. Progress goes to stderr.
 - **Cost:** what OpenRouter reports, `prices` or built-in prices, and for Wafer its catalog's prices. A model whose cost isn't known shows "—".
 - **Runs:** models vary from run to run, so `--runs 2` or more gives steadier numbers. With few runs, a difference of one bug is noise.
 - **Limits:** `--parallel` reviews run at once (default 4), within each provider's rate limits. `--timeout` (default 15m) fails a review that takes longer, so one stalled model can't hold up the rest. Every review is a billed call.

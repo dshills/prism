@@ -19,6 +19,7 @@ var (
 	flagEvalModels   string
 	flagEvalEfforts  string
 	flagEvalCases    string
+	flagEvalTier     string
 	flagEvalRuns     int
 	flagEvalParallel int
 	flagEvalFormat   string
@@ -38,6 +39,10 @@ positives, time and cost.
 Models are provider:model, optionally @effort:
 
   prism eval --models wafer:GLM-5.3@low,openrouter:amazon/ergo-1.0,anthropic:claude-sonnet-5-5
+
+Cases are tiered: easy ones are small changes with well-known bugs, hard
+ones need subtle semantics, a bug that spans files, or finding one bug in a
+large diff. --tier runs one tier; the report scores each.
 
 --efforts tries each model given without an @effort at each listed effort
 ("default" is the model's own). With no --models, the configured provider,
@@ -59,6 +64,7 @@ func init() {
 	f.StringVar(&flagEvalModels, "models", "", "Models to compare, comma-separated: provider:model[@effort] (default: the configured one)")
 	f.StringVar(&flagEvalEfforts, "efforts", "", "Efforts to try each model without an @effort at, comma-separated (none, minimal, low, medium, high, xhigh, max, default)")
 	f.StringVar(&flagEvalCases, "cases", "", "Case IDs to run, comma-separated (default: all; see --list-cases)")
+	f.StringVar(&flagEvalTier, "tier", "", "Only the cases of one tier: easy or hard (default: both)")
 	f.IntVar(&flagEvalRuns, "runs", 1, "Reviews of each case by each model; more runs average out a model's variance")
 	f.IntVar(&flagEvalParallel, "parallel", 4, "Reviews in flight at once (each provider's rate limits still apply)")
 	f.StringVar(&flagEvalFormat, "format", "text", "Output format: text, json or markdown")
@@ -70,7 +76,7 @@ func init() {
 
 func runEval(cmd *cobra.Command, _ []string) error {
 	if flagEvalList {
-		return listEvalCases(cmd.OutOrStdout())
+		return listEvalCases(cmd.OutOrStdout(), flagEvalTier)
 	}
 	cfg, err := config.Load(nil)
 	if err != nil {
@@ -91,7 +97,7 @@ func runEval(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("--runs and --parallel must be at least 1")
 	}
 	caseIDs := splitComma(flagEvalCases)
-	cases, err := eval.SelectCases(caseIDs)
+	cases, err := eval.SelectCases(caseIDs, flagEvalTier)
 	if err != nil {
 		exitCode = ExitUsageError
 		return err
@@ -132,6 +138,7 @@ func runEval(cmd *cobra.Command, _ []string) error {
 	rep, err := eval.Run(ctx, eval.Options{
 		Specs:    specs,
 		Cases:    caseIDs,
+		Tier:     flagEvalTier,
 		Runs:     flagEvalRuns,
 		Parallel: flagEvalParallel,
 		Timeout:  flagEvalTimeout,
@@ -268,8 +275,8 @@ func progressLine(r eval.Result) string {
 	return s
 }
 
-func listEvalCases(w io.Writer) error {
-	cases, err := eval.LoadCorpus()
+func listEvalCases(w io.Writer, tier string) error {
+	cases, err := eval.SelectCases(nil, tier)
 	if err != nil {
 		return err
 	}
@@ -278,7 +285,7 @@ func listEvalCases(w io.Writer) error {
 		if c.Control() {
 			kind = "control"
 		}
-		if _, err := fmt.Fprintf(w, "%-16s %-9s %s\n", c.ID, kind, c.Description); err != nil {
+		if _, err := fmt.Fprintf(w, "%-22s %-5s %-9s %s\n", c.ID, c.TierName(), kind, c.Description); err != nil {
 			return err
 		}
 	}

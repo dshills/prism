@@ -51,18 +51,22 @@ func (m Match) FalsePositives(c Case) int {
 	return n
 }
 
-// CaughtBy reports whether finding f catches the bug: near its anchor, and
-// naming one of its keywords.
+// CaughtBy reports whether finding f catches the bug: near one of its
+// places, and naming one of its keywords.
 func (b Bug) CaughtBy(f review.Finding) bool {
 	near := false
-	for _, loc := range f.Locations {
-		if strings.TrimPrefix(filepath.ToSlash(loc.Path), "./") != b.Path || loc.Lines.Start <= 0 {
-			continue
-		}
-		end := max(loc.Lines.End, loc.Lines.Start)
-		if loc.Lines.Start <= b.Line+b.Tolerance && end >= b.Line-b.Tolerance {
-			near = true
+	for _, at := range b.Locs() {
+		if near {
 			break
+		}
+		for _, loc := range f.Locations {
+			if strings.TrimPrefix(filepath.ToSlash(loc.Path), "./") != at.Path || loc.Lines.Start <= 0 {
+				continue
+			}
+			end := max(loc.Lines.End, loc.Lines.Start)
+			if loc.Lines.Start <= at.Line+at.Tolerance && end >= at.Line-at.Tolerance {
+				near = true
+			}
 		}
 	}
 	if !near {

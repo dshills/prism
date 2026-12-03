@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -36,7 +37,22 @@ const defaultTolerance = 4
 type Case struct {
 	ID          string `json:"id"`
 	Description string `json:"description"`
-	Bugs        []Bug  `json:"bugs"`
+	// Tier is "easy" (the default: a small change with a well-known bug)
+	// or "hard" (subtle semantics, a bug that spans files, or one needle in
+	// a large diff), so the two can be scored apart.
+	Tier string `json:"tier,omitempty"`
+	Bugs []Bug  `json:"bugs"`
+}
+
+// Tiers are the case tiers, easiest first.
+var Tiers = []string{"easy", "hard"}
+
+// TierName is the case's tier, "easy" when unset.
+func (c Case) TierName() string {
+	if c.Tier == "" {
+		return "easy"
+	}
+	return c.Tier
 }
 
 // Control reports whether the case is a correct change with no bugs.
@@ -48,15 +64,27 @@ func (c Case) Control() bool { return len(c.Bugs) == 0 }
 // Keywords. The keywords keep a finding about a neighbouring line from
 // being credited with the bug.
 type Bug struct {
-	ID        string   `json:"id"`
-	Path      string   `json:"path"`
-	Anchor    string   `json:"anchor"`
-	Tolerance int      `json:"tolerance,omitempty"`
-	Summary   string   `json:"summary"`
-	Keywords  []string `json:"keywords"`
+	Loc
+	Summary  string   `json:"summary"`
+	Keywords []string `json:"keywords"`
+	// Also are other places a finding may point at and still catch the
+	// bug: the other side of a bug that spans two files, say.
+	Also []Loc  `json:"also,omitempty"`
+	ID   string `json:"id"`
+}
+
+// Loc is a place in a case's after/ tree: the line holding Anchor in Path,
+// and the Tolerance lines around it.
+type Loc struct {
+	Path      string `json:"path"`
+	Anchor    string `json:"anchor"`
+	Tolerance int    `json:"tolerance,omitempty"`
 	// Line is the anchor's line in the after/ file, found on load.
 	Line int `json:"-"`
 }
+
+// Locs are every place a finding may catch the bug.
+func (b Bug) Locs() []Loc { return append([]Loc{b.Loc}, b.Also...) }
 
 // LoadCorpus reads the built-in corpus and finds each bug's anchor line,
 // which must occur exactly once in its file.
@@ -75,6 +103,9 @@ func LoadCorpus() ([]Case, error) {
 	seen := map[string]bool{}
 	for i := range cases {
 		c := &cases[i]
+		if c.Tier != "" && !slices.Contains(Tiers, c.Tier) {
+			return nil, fmt.Errorf("corpus %s: tier %q is not one of %v", c.ID, c.Tier, Tiers)
+		}
 		ids := []string{c.ID}
 		for _, b := range c.Bugs {
 			ids = append(ids, b.ID)
@@ -86,35 +117,43 @@ func LoadCorpus() ([]Case, error) {
 			seen[id] = true
 		}
 		for j := range c.Bugs {
-			if err := resolveAnchor(c.ID, &c.Bugs[j]); err != nil {
+			b := &c.Bugs[j]
+			if len(b.Keywords) == 0 {
+				return nil, fmt.Errorf("corpus %s: no keywords", b.ID)
+			}
+			if err := resolveAnchor(c.ID, b.ID, &b.Loc); err != nil {
 				return nil, err
+			}
+			for k := range b.Also {
+				if err := resolveAnchor(c.ID, b.ID, &b.Also[k]); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
 	return cases, nil
 }
 
-func resolveAnchor(caseID string, b *Bug) error {
-	if b.Tolerance == 0 {
-		b.Tolerance = defaultTolerance
+// resolveAnchor finds loc's anchor line, which must occur exactly once in
+// its file.
+func resolveAnchor(caseID, bugID string, loc *Loc) error {
+	if loc.Tolerance == 0 {
+		loc.Tolerance = defaultTolerance
 	}
-	if len(b.Keywords) == 0 {
-		return fmt.Errorf("corpus %s: no keywords", b.ID)
-	}
-	src, err := corpusFS.ReadFile(path.Join(corpusRoot, caseID, "after", b.Path))
+	src, err := corpusFS.ReadFile(path.Join(corpusRoot, caseID, "after", loc.Path))
 	if err != nil {
-		return fmt.Errorf("corpus %s: %w", b.ID, err)
+		return fmt.Errorf("corpus %s: %w", bugID, err)
 	}
 	for n, line := range strings.Split(string(src), "\n") {
-		if strings.Contains(line, b.Anchor) {
-			if b.Line != 0 {
-				return fmt.Errorf("corpus %s: anchor %q is on lines %d and %d", b.ID, b.Anchor, b.Line, n+1)
+		if strings.Contains(line, loc.Anchor) {
+			if loc.Line != 0 {
+				return fmt.Errorf("corpus %s: anchor %q is on lines %d and %d of %s", bugID, loc.Anchor, loc.Line, n+1, loc.Path)
 			}
-			b.Line = n + 1
+			loc.Line = n + 1
 		}
 	}
-	if b.Line == 0 {
-		return fmt.Errorf("corpus %s: anchor %q not in %s", b.ID, b.Anchor, b.Path)
+	if loc.Line == 0 {
+		return fmt.Errorf("corpus %s: anchor %q not in %s", bugID, loc.Anchor, loc.Path)
 	}
 	return nil
 }

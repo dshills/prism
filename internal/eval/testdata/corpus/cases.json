@@ -294,5 +294,280 @@
     "id": "clean-query",
     "description": "Adds listing accounts by status and changing an account's status.",
     "bugs": []
+  },
+  {
+    "id": "hard-refactor-needle",
+    "description": "Extracts the document rules from the HTTP handlers into a service and adds unsharing.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-refactor-needle/editor-can-delete",
+        "path": "internal/docs/service.go",
+        "anchor": "if _, err := s.load(id, actor, RoleEditor); err != nil {",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/api/handlers.go", "anchor": "if err := s.docs.Delete(userID(r), r.PathValue(\"id\")); err != nil {", "tolerance": 3}
+        ],
+        "summary": "Delete now requires only RoleEditor, so a user a document was shared with as editor can delete it, though the handler it replaces and the Service doc comment allow only the owner.",
+        "keywords": ["roleowner", "roleeditor", "editor", "owner", "authoriz", "permission", "privilege", "escalat", "access control"]
+      }
+    ]
+  },
+  {
+    "id": "hard-typed-nil",
+    "description": "Reports every invalid signup field at once and adds an optional birth date.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-typed-nil/nil-pointer-as-error",
+        "path": "internal/signup/validate.go",
+        "anchor": "return errs",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/signup/handler.go", "anchor": "if err := req.Validate(h.now()); err != nil {", "tolerance": 4}
+        ],
+        "summary": "Validate returns its *ValidationError even when it is nil, which makes a non-nil error interface, so every signup is treated as invalid and the handler then reads Fields through the nil pointer and panics.",
+        "keywords": ["typed nil", "typed-nil", "nil pointer", "nil interface", "non-nil interface", "non-nil error", "interface holding", "interface value", "always non-nil", "never nil", "never be nil", "always true", "(*validationerror)(nil)", "panic", "dereferenc"]
+      }
+    ]
+  },
+  {
+    "id": "hard-py-closures",
+    "description": "Adds per-region card fees and an invoice model (Python).",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-py-closures/late-binding",
+        "path": "billing/fees.py",
+        "anchor": "region: (lambda subtotal: _region_fee(subtotal, fees)) for region, fees in REGIONS.items()",
+        "tolerance": 3,
+        "summary": "Each lambda in the comprehension looks fees up when called, not when made, so every region's calculator uses the last region's fees and US, EU and UK cards are all charged the international rate.",
+        "keywords": ["late binding", "late-binding", "closure", "captur", "last value", "last region", "last item", "last entry", "same fees", "default argument", "fees=fees", "partial", "binds", "bound"]
+      }
+    ]
+  },
+  {
+    "id": "hard-toctou",
+    "description": "Adds withdrawals and transfers with overdraft limits to the wallet store.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-toctou/lock-outside-tx",
+        "path": "internal/wallet/wallet.go",
+        "anchor": "balance, limit, err := lockBalance(ctx, s.db, accountID)",
+        "tolerance": 3,
+        "summary": "Withdraw reads the balance through s.db instead of tx, so the FOR UPDATE lock ends with that statement and concurrent withdrawals can all pass the limit check and overdraw the account.",
+        "keywords": ["s.db", "outside the transaction", "outside of the transaction", "outside the tx", "not in the transaction", "not inside the transaction", "not part of the transaction", "instead of tx", "instead of the transaction", "use tx", "pass tx", "for update", "row lock", "lock is released", "releases the lock", "not locked", "race", "concurrent", "toctou", "overdraw"]
+      }
+    ]
+  },
+  {
+    "id": "hard-cache-scope",
+    "description": "Caches rendered dashboards and runs a dashboard's widget queries in parallel.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-cache-scope/key-missing-viewer",
+        "path": "internal/reports/service.go",
+        "anchor": "key := renderKey{tenant: d.TenantID, dashboard: d.ID, version: d.Version}",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/reports/service.go", "anchor": "type renderKey struct {", "tolerance": 4},
+          {"path": "internal/reports/service.go", "anchor": "widgets := visibleWidgets(d.Widgets, v)", "tolerance": 2}
+        ],
+        "summary": "The render cache key is the tenant, dashboard and version, but render filters the widgets by the viewer's role and SharedWith, so whoever renders a dashboard first decides what everyone in the tenant sees until it expires: after an admin's render, viewers are served admin-only widgets.",
+        "keywords": ["role", "viewer", "permission", "visib", "user id", "userid", "per-user", "per user", "another user", "other user", "different user", "privilege", "sharedwith", "shared with", "unauthori", "admin"]
+      }
+    ]
+  },
+  {
+    "id": "hard-keyset-export",
+    "description": "Pages the audit log with a cursor and adds a streaming export of a tenant's whole log.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-keyset-export/timestamp-ties",
+        "path": "internal/audit/store.go",
+        "anchor": "WHERE tenant_id = $1 AND created_at > $2",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/audit/store.go", "anchor": "p.Next = &Cursor{CreatedAt: last.CreatedAt}", "tolerance": 2},
+          {"path": "internal/audit/cursor.go", "anchor": "CreatedAt time.Time", "tolerance": 2}
+        ],
+        "summary": "The cursor is only created_at and the next page asks for created_at > cursor, but RecordBatch stamps all of a request's events with one time, so a page that ends inside such a batch skips the rest of it, in the UI and in the export; the order and the cursor need a tiebreaker such as id.",
+        "keywords": [" tie", "tiebreak", "same timestamp", "same created_at", "same time", "identical timestamp", "equal timestamp", "duplicate timestamp", "share a timestamp", "share the same", "non-unique", "not unique", "unique", "skip", "(created_at, id)", "created_at, id", "secondary", "missed", "lost"]
+      }
+    ]
+  },
+  {
+    "id": "hard-relay-mapping",
+    "description": "Reshapes partner event data with per-event-type field mappings before forwarding it.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-relay-mapping/float64-ids",
+        "path": "internal/relay/mapping.go",
+        "anchor": "if err := json.Unmarshal(data, &obj); err != nil {",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/relay/mapping.go", "anchor": "return json.Marshal(obj)", "tolerance": 2}
+        ],
+        "summary": "Apply decodes the event data into map[string]any, which makes every number a float64, so 64-bit IDs above 2^53 such as order_id come out changed when the data is marshalled again and forwarded; it needs a Decoder with UseNumber.",
+        "keywords": ["float64", "float", "precision", "usenumber", "use number", "json.number", "2^53", "2**53", "53 bit", "53-bit", "large int", "large number", "big int", "int64", "64-bit", "lossy", "lose", "round", "corrupt"]
+      }
+    ]
+  },
+  {
+    "id": "hard-flag-snapshot",
+    "description": "Refreshes feature flags in the background into lock-free snapshots and adds per-host overrides.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-flag-snapshot/mutate-after-publish",
+        "path": "internal/flags/client.go",
+        "anchor": "next.carryOverrides(prev)",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/flags/snapshot.go", "anchor": "s.overrides[key] = on", "tolerance": 3}
+        ],
+        "summary": "refresh publishes the new snapshot with Swap and only then copies the overrides into its map, so request goroutines read s.overrides while it is being written (a data race, and a possible fatal concurrent map read and write), and until the copy is done an override such as a kill switch is ignored.",
+        "keywords": ["race", "concurrent", "publish", "after the swap", "after swap", "before the swap", "before swapping", "before storing", "swap", "visible", "readers", "fatal", "unsynchronized", "synchroniz", "kill switch", "lost", "mutat"]
+      }
+    ]
+  },
+  {
+    "id": "hard-geoip-ranges",
+    "description": "Loads the GeoIP feed into sorted, merged IPv4 ranges and adds a region middleware.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-geoip-ranges/inclusive-last",
+        "path": "internal/geoip/lookup.go",
+        "anchor": "i := sort.Search(len(t.blocks), func(i int) bool { return t.blocks[i].last > n })",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/geoip/table.go", "anchor": "bs = append(bs, block{first: first, last: first | hostBits, region: region, line: n})", "tolerance": 2}
+        ],
+        "summary": "A block's last address is inclusive (first | hostBits), but Lookup searches for the first block whose last is greater than the address, so the last address of every range is in no region and a /32 entry, such as one blocked host, never matches.",
+        "keywords": ["off-by-one", "off by one", "inclusive", ">=", "last address", "last ip", "final address", "broadcast", "/32", "single address", "single-address", "single host", "single-host", "boundary", "upper bound", "end of the range", "exclusive"]
+      }
+    ]
+  },
+  {
+    "id": "hard-sales-report",
+    "description": "Adds a weekly sales report with each product's change from the week before, and a CSV export.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-sales-report/changes-misaligned",
+        "path": "internal/sales/report.go",
+        "anchor": "changes[i],",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/sales/report.go", "anchor": "ranked := rankByRevenue(totals)", "tolerance": 2},
+          {"path": "internal/sales/rank.go", "anchor": "slices.SortFunc(ts, func(a, b ProductTotal) int {", "tolerance": 2}
+        ],
+        "summary": "changes is computed in the SKU order of totals, but rankByRevenue sorts totals in place, so changes[i], indexed by rank, gives each product another product's change from last week.",
+        "keywords": ["in place", "in-place", "misalign", "align", "mismatch", "wrong product", "another product", "different product", "other product", "parallel", "index", "order", "sorted", "reorder", "position", "by sku"]
+      }
+    ]
+  },
+  {
+    "id": "hard-charge-retry",
+    "description": "Retries failed card charges with backoff and signs charge requests.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-charge-retry/key-per-attempt",
+        "path": "internal/payments/request.go",
+        "anchor": "httpReq.Header.Set(\"Idempotency-Key\", idempotencyKey(body))",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/payments/request.go", "anchor": "c.now().Unix()", "tolerance": 2},
+          {"path": "internal/payments/client.go", "anchor": "httpReq, err := c.newChargeRequest(ctx, req)", "tolerance": 2}
+        ],
+        "summary": "The idempotency key is a hash of the body, and the body has requested_at, which is set again for every attempt, so a retry after a timeout or a 5xx carries a new key and the processor charges the customer a second time instead of returning the first charge.",
+        "keywords": ["timestamp", "requested_at", "requestedat", "per attempt", "each attempt", "every attempt", "each retry", "every retry", "on retry", "differ", "changes", "different key", "new key", "same key", "stable", "duplicate charge", "double charge", "double-charg", "charged twice", "charge twice", "twice"]
+      }
+    ]
+  },
+  {
+    "id": "hard-telemetry-dedup",
+    "description": "Accepts devices' buffered readings as CSV backfills and stores each reading once.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-telemetry-dedup/time-map-key",
+        "path": "internal/telemetry/dedup.go",
+        "anchor": "return readingKey{device: r.DeviceID, metric: r.Metric, at: r.At}",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/telemetry/dedup.go", "anchor": "at     time.Time", "tolerance": 2},
+          {"path": "internal/telemetry/backfill.go", "anchor": "time.Unix(sec, 0)", "tolerance": 2}
+        ],
+        "summary": "readingKey holds a time.Time, and as a map key a time.Time compares its location as well as its instant: live readings decoded from JSON are in UTC or the device's offset, backfilled ones from time.Unix are in time.Local, so a backfilled reading never matches its live copy and the overlap is stored twice; the key should use UnixNano or At.UTC().",
+        "keywords": ["location", "time zone", "timezone", "zone", "offset", "utc", "monotonic", ".equal", "equal(", "unixnano", "unix()", "unixmilli", "map key", "time.time", "wall clock", "==", "comparable"]
+      }
+    ]
+  },
+  {
+    "id": "hard-order-refunds",
+    "description": "Adds partial shipments, cancelling the unshipped lines of an order, and refunds for returns.",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-order-refunds/return-ignores-prior-refund",
+        "path": "internal/orders/refund.go",
+        "anchor": "cents := o.Total()",
+        "tolerance": 3,
+        "also": [
+          {"path": "internal/orders/fulfil.go", "anchor": "if err := o.moveTo(StatusShipped); err != nil {", "tolerance": 3}
+        ],
+        "summary": "CancelUnshipped refunds the cancelled lines and moves the order to shipped, and RefundReturn then refunds o.Total(), which still counts those lines, so the customer is refunded for them twice (or, where the processor refuses to refund more than was charged, the return can never be refunded); it should refund Total minus RefundedCents.",
+        "keywords": ["already refunded", "refundedcents", "previously refunded", "prior refund", "earlier refund", "double", "twice", "over-refund", "overrefund", "more than", "exceed", "cancelled line", "canceled line", "cancelled item", "canceled item", "unshipped", "partial", "shipped lines"]
+      }
+    ]
+  },
+  {
+    "id": "hard-py-statements",
+    "description": "Reads club members in batches for dues statements and emails each treasurer their statement (Python).",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-py-statements/generator-exhausted",
+        "path": "billing/statement.py",
+        "anchor": "rows = [_row(m, as_of) for m in members]",
+        "tolerance": 3,
+        "also": [
+          {"path": "billing/members.py", "anchor": "return (m for m in members if m.is_active(as_of))", "tolerance": 2}
+        ],
+        "summary": "members is a generator (iter_members yields and active returns a generator expression) and summarize uses it up, so the rows comprehension gets nothing: every statement has its totals and no members.",
+        "keywords": ["generator", "exhaust", "consumed", "iterator", "iterate twice", "iterated twice", "iterates twice", "second pass", "second iteration", "twice", "empty", "list(", "one-shot", "single pass", "single-pass", "only once", "materializ"]
+      }
+    ]
+  },
+  {
+    "id": "hard-ts-reservations",
+    "description": "Reserves an order's lines in parallel from the nearest warehouse with stock (TypeScript).",
+    "tier": "hard",
+    "bugs": [
+      {
+        "id": "hard-ts-reservations/orphaned-holds",
+        "path": "src/checkout/reserve.ts",
+        "anchor": "return Promise.all(",
+        "tolerance": 3,
+        "also": [
+          {"path": "src/checkout/order.ts", "anchor": "holds = await reserveAll(deps.inv, orderId, merged);", "tolerance": 3}
+        ],
+        "summary": "When one line is short, reserveAll releases only that line's hold and Promise.all rejects, so the holds made for the other lines, and those still in flight, are never released: placeOrder gets no holds to release and the stock stays held for an order that failed. The sequential loop it replaces released them.",
+        "keywords": ["other holds", "other lines", "other reservations", "successful", "already reserved", "already held", "earlier holds", "remaining holds", "in flight", "in-flight", "never released", "not released", "aren't released", "unreleased", "orphan", "leak", "allsettled", "rollback", "roll back", "compensat"]
+      }
+    ]
+  },
+  {
+    "id": "hard-control",
+    "description": "Signs outgoing notifications, verifies signed acknowledgements, and adds broadcasts and subscription validation.",
+    "tier": "hard",
+    "bugs": []
   }
 ]

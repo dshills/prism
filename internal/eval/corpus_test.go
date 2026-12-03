@@ -38,8 +38,10 @@ func TestCorpus(t *testing.T) {
 				t.Fatal("empty diff")
 			}
 			for _, b := range c.Bugs {
-				if !addsLine(diff.Diff, b.Anchor) {
-					t.Errorf("%s: the diff does not add the anchor line %q", b.ID, b.Anchor)
+				for _, loc := range b.Locs() {
+					if !addsLine(diff.Diff, loc.Anchor) {
+						t.Errorf("%s: the diff does not add the anchor line %q", b.ID, loc.Anchor)
+					}
 				}
 			}
 			if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
@@ -69,8 +71,8 @@ func addsLine(diff, s string) bool {
 
 func TestScore(t *testing.T) {
 	c := Case{ID: "c", Bugs: []Bug{
-		{ID: "c/a", Path: "x.go", Tolerance: 2, Keywords: []string{"deadlock"}, Line: 10},
-		{ID: "c/b", Path: "x.go", Tolerance: 2, Keywords: []string{"leak"}, Line: 20},
+		{ID: "c/a", Loc: Loc{Path: "x.go", Tolerance: 2, Line: 10}, Keywords: []string{"deadlock"}},
+		{ID: "c/b", Loc: Loc{Path: "x.go", Tolerance: 2, Line: 20}, Keywords: []string{"leak"}},
 	}}
 	at := func(path string, start, end int, title string) review.Finding {
 		return review.Finding{Title: title, Severity: review.SeverityHigh,
@@ -103,5 +105,20 @@ func TestScore(t *testing.T) {
 	m = Score(control, []review.Finding{at("x.go", 1, 1, "bug"), low})
 	if n := m.FalsePositives(control); n != 1 {
 		t.Errorf("control false positives = %d, want 1 (lows don't count)", n)
+	}
+}
+
+// A bug that spans files is caught at any of its places.
+func TestScore_Also(t *testing.T) {
+	b := Bug{ID: "x/sorted", Loc: Loc{Path: "store.go", Tolerance: 2, Line: 30}, Keywords: []string{"sort"},
+		Also: []Loc{{Path: "cache.go", Tolerance: 2, Line: 12}}}
+	at := func(path string, line int) review.Finding {
+		return review.Finding{Title: "Result no longer sorted", Locations: []review.Location{{Path: path, Lines: review.LineRange{Start: line, End: line}}}}
+	}
+	if !b.CaughtBy(at("store.go", 31)) || !b.CaughtBy(at("cache.go", 13)) {
+		t.Error("a finding at either place should catch the bug")
+	}
+	if b.CaughtBy(at("cache.go", 30)) || b.CaughtBy(at("other.go", 12)) {
+		t.Error("a finding elsewhere should not")
 	}
 }

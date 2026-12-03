@@ -61,6 +61,8 @@ type Options struct {
 	Specs []Spec
 	// Cases are the case IDs to run; empty runs them all.
 	Cases []string
+	// Tier limits the cases to one tier ("easy" or "hard"); empty is all.
+	Tier string
 	// Runs is how many times each model reviews each case (default 1).
 	Runs int
 	// Parallel is how many reviews are in flight at once (default 4).
@@ -83,6 +85,7 @@ type Options struct {
 type Result struct {
 	Spec
 	Case     string `json:"case"`
+	Tier     string `json:"tier"`
 	Run      int    `json:"run"`
 	WallMs   int64  `json:"wallMs"`
 	LLMCalls int    `json:"llmCalls"`
@@ -97,13 +100,17 @@ type Result struct {
 	Missed         []string `json:"missed"`
 	// Extra counts the findings that caught no seeded bug; FalsePositives
 	// the medium and high ones on a control case.
-	Extra          int              `json:"extra"`
-	FalsePositives int              `json:"falsePositives"`
-	Discarded      int              `json:"discarded"`
-	Complete       bool             `json:"complete"`
-	Skipped        []review.Skip    `json:"skipped,omitempty"`
-	Error          string           `json:"error,omitempty"`
-	Findings       []review.Finding `json:"findings"`
+	Extra          int `json:"extra"`
+	FalsePositives int `json:"falsePositives"`
+	// Hits counts the seeded bugs caught: findings that repeat a caught bug
+	// are noise to whoever reads the review, so they count against
+	// precision.
+	Hits      int              `json:"hits"`
+	Discarded int              `json:"discarded"`
+	Complete  bool             `json:"complete"`
+	Skipped   []review.Skip    `json:"skipped,omitempty"`
+	Error     string           `json:"error,omitempty"`
+	Findings  []review.Finding `json:"findings"`
 }
 
 // Failed reports whether the review errored or did not cover the case.
@@ -118,6 +125,17 @@ type Summary struct {
 	Caught         int     `json:"caught"`
 	CaughtBlocking int     `json:"caughtBlocking"`
 	Recall         float64 `json:"recall"`
+	// Tiers are the catches tier by tier.
+	Tiers map[string]TierScore `json:"tiers"`
+	// Precision is the seeded bugs caught per finding on buggy cases: a
+	// model that flags everything, or one bug many times, scores low.
+	// F1 is the harmonic mean of Recall and Precision: high only for a
+	// model that catches the bugs without burying them in other findings.
+	// Models are ranked by it.
+	F1             float64 `json:"f1"`
+	Precision      float64 `json:"precision"`
+	Hits           int     `json:"hits"`
+	BuggyFindings  int     `json:"buggyFindings"`
 	Extra          int     `json:"extra"`
 	FalsePositives int     `json:"falsePositives"`
 	Controls       int     `json:"controls"`
@@ -130,13 +148,19 @@ type Summary struct {
 	Missed map[string]int `json:"missed"`
 }
 
+// TierScore is the bugs caught in one tier.
+type TierScore struct {
+	Caught   int `json:"caught"`
+	Expected int `json:"expected"`
+}
+
 // Report is an evaluation's outcome.
 type Report struct {
 	GeneratedAt time.Time `json:"generatedAt"`
 	Cases       []Case    `json:"cases"`
 	Runs        int       `json:"runs"`
-	// Summaries are ranked: most bugs caught, then fewest false positives
-	// and failures, then cheapest.
+	// Summaries are ranked by F1, then bugs caught, precision, fewest false
+	// positives and failures, then cheapest.
 	Summaries []Summary `json:"summaries"`
 	Results   []Result  `json:"results"`
 }
@@ -150,20 +174,32 @@ func (r *Report) Bugs() int {
 	return n
 }
 
-// SelectCases is the corpus cases named by ids, in corpus order; all of them
-// when ids is empty.
-func SelectCases(ids []string) ([]Case, error) {
+// SelectCases is the corpus cases named by ids (all when empty) in tier
+// (every tier when empty), in corpus order.
+func SelectCases(ids []string, tier string) ([]Case, error) {
 	all, err := LoadCorpus()
 	if err != nil {
 		return nil, err
 	}
+	if tier != "" {
+		if !slices.Contains(Tiers, tier) {
+			return nil, fmt.Errorf("tier %q is not one of %v", tier, Tiers)
+		}
+		all = slices.DeleteFunc(all, func(c Case) bool { return c.TierName() != tier })
+	}
 	if len(ids) == 0 {
+		if len(all) == 0 {
+			return nil, fmt.Errorf("no %s cases in the corpus", tier)
+		}
 		return all, nil
 	}
 	var out []Case
 	for _, id := range ids {
 		i := slices.IndexFunc(all, func(c Case) bool { return c.ID == id })
 		if i < 0 {
+			if tier != "" {
+				return nil, fmt.Errorf("no %s case %q in the corpus", tier, id)
+			}
 			return nil, fmt.Errorf("no case %q in the corpus", id)
 		}
 		if !slices.ContainsFunc(out, func(c Case) bool { return c.ID == id }) {
@@ -186,7 +222,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if len(opts.Specs) == 0 {
 		return nil, fmt.Errorf("no models to evaluate")
 	}
-	cases, err := SelectCases(opts.Cases)
+	cases, err := SelectCases(opts.Cases, opts.Tier)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +336,7 @@ func reviewConfig(base config.Config, spec Spec, tmp string) config.Config {
 
 func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error),
 	cfg config.Config, spec Spec, c Case, run int, diff gitctx.DiffResult) Result {
-	r := Result{Spec: spec, Case: c.ID, Run: run, Caught: []string{}, CaughtBlocking: []string{}, Missed: []string{}, Findings: []review.Finding{}}
+	r := Result{Spec: spec, Case: c.ID, Tier: c.TierName(), Run: run, Caught: []string{}, CaughtBlocking: []string{}, Missed: []string{}, Findings: []review.Finding{}}
 	start := time.Now()
 	report, err := reviewFn(ctx, diff, cfg)
 	r.WallMs = time.Since(start).Milliseconds()
@@ -342,6 +378,7 @@ func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffRes
 		}
 	}
 	r.Extra = len(m.Extra)
+	r.Hits = len(m.Caught)
 	r.FalsePositives = m.FalsePositives(c)
 	return r
 }
@@ -352,7 +389,7 @@ func Summarize(results []Result, specs []Spec) []Summary {
 	walls := map[Spec][]int64{}
 	for _, s := range specs {
 		if byKey[s] == nil {
-			byKey[s] = &Summary{Spec: s, Missed: map[string]int{}, CostUSD: new(float64)}
+			byKey[s] = &Summary{Spec: s, Missed: map[string]int{}, Tiers: map[string]TierScore{}, CostUSD: new(float64)}
 		}
 	}
 	for _, r := range results {
@@ -369,6 +406,16 @@ func Summarize(results []Result, specs []Spec) []Summary {
 			s.Controls++
 		}
 		s.Caught += len(r.Caught)
+		if bugs := len(r.Caught) + len(r.Missed); bugs > 0 {
+			t := s.Tiers[r.Tier]
+			t.Caught += len(r.Caught)
+			t.Expected += bugs
+			s.Tiers[r.Tier] = t
+			if !r.Failed() {
+				s.Hits += r.Hits
+				s.BuggyFindings += len(r.Findings)
+			}
+		}
 		s.CaughtBlocking += len(r.CaughtBlocking)
 		s.Extra += r.Extra
 		s.FalsePositives += r.FalsePositives
@@ -394,6 +441,12 @@ func Summarize(results []Result, specs []Spec) []Summary {
 		if s.Expected > 0 {
 			s.Recall = float64(s.Caught) / float64(s.Expected)
 		}
+		if s.BuggyFindings > 0 {
+			s.Precision = float64(s.Hits) / float64(s.BuggyFindings)
+		}
+		if s.Recall+s.Precision > 0 {
+			s.F1 = 2 * s.Recall * s.Precision / (s.Recall + s.Precision)
+		}
 		w := walls[spec]
 		slices.Sort(w)
 		s.MedianMs = w[len(w)/2]
@@ -404,7 +457,9 @@ func Summarize(results []Result, specs []Spec) []Summary {
 	}
 	slices.SortStableFunc(out, func(a, b Summary) int {
 		return cmp.Or(
+			cmp.Compare(b.F1, a.F1),
 			cmp.Compare(b.Recall, a.Recall),
+			cmp.Compare(b.Precision, a.Precision),
 			cmp.Compare(a.FalsePositives, b.FalsePositives),
 			cmp.Compare(a.Failed, b.Failed),
 			compareCost(a.CostUSD, b.CostUSD),

@@ -18,10 +18,30 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	return enc.Encode(r)
 }
 
-// row is one summary's cells, shared by the text and markdown tables.
+// tiers are the tiers the evaluated cases span, easiest first.
+func (r *Report) tiers() []string {
+	var out []string
+	for _, t := range Tiers {
+		if slices.ContainsFunc(r.Cases, func(c Case) bool { return c.TierName() == t && !c.Control() }) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// rows are the summaries' cells, shared by the text and markdown tables. A
+// column per tier is shown when the cases span more than one.
 func (r *Report) rows() (header []string, rows [][]string) {
-	header = []string{"Model", "Caught", "Recall", "Caught ≥ medium", "Other findings", "Control FPs", "Failed",
-		"Median time", "Slowest", "Output tokens (reasoning)", "Cost", "Cost per bug"}
+	tiers := r.tiers()
+	if len(tiers) < 2 {
+		tiers = nil
+	}
+	header = []string{"Model", "F1", "Caught", "Recall"}
+	for _, t := range tiers {
+		header = append(header, strings.ToUpper(t[:1])+t[1:])
+	}
+	header = append(header, "Precision", "Caught ≥ medium", "Control FPs", "Failed",
+		"Median time", "Slowest", "Output tokens (reasoning)", "Cost", "Cost per bug")
 	for _, s := range r.Summaries {
 		cost, perBug := "—", "—"
 		if s.CostUSD != nil {
@@ -34,12 +54,23 @@ func (r *Report) rows() (header []string, rows [][]string) {
 		if s.Controls > 0 {
 			fps = strconv.Itoa(s.FalsePositives)
 		}
-		rows = append(rows, []string{
+		row := []string{
 			s.String(),
+			fmt.Sprintf("%.2f", s.F1),
 			fmt.Sprintf("%d/%d", s.Caught, s.Expected),
 			fmt.Sprintf("%.0f%%", 100*s.Recall),
+		}
+		for _, t := range tiers {
+			ts := s.Tiers[t]
+			row = append(row, fmt.Sprintf("%d/%d", ts.Caught, ts.Expected))
+		}
+		precision := "—"
+		if s.BuggyFindings > 0 {
+			precision = fmt.Sprintf("%.0f%%", 100*s.Precision)
+		}
+		rows = append(rows, append(row,
+			precision,
 			strconv.Itoa(s.CaughtBlocking),
-			strconv.Itoa(s.Extra),
 			fps,
 			fmt.Sprintf("%d/%d", s.Failed, s.Reviews),
 			seconds(s.MedianMs),
@@ -47,7 +78,7 @@ func (r *Report) rows() (header []string, rows [][]string) {
 			fmt.Sprintf("%d (%d)", s.OutputTokens, s.ReasoningTokens),
 			cost,
 			perBug,
-		})
+		))
 	}
 	return header, rows
 }
@@ -61,18 +92,23 @@ func (r *Report) picks() []string {
 	}
 	best := r.Summaries[0]
 	var out []string
-	out = append(out, fmt.Sprintf("Most bugs caught: %s (%.0f%%, %s)", best, 100*best.Recall, costText(best.CostUSD)))
-	// Within 10 points of the best recall and without failures: the
-	// fastest and the cheapest of those are the practical choices.
+	out = append(out, fmt.Sprintf("Best overall: %s (F1 %.2f: %.0f%% of bugs caught, %.0f%% precision, %s)",
+		best, best.F1, 100*best.Recall, 100*best.Precision, costText(best.CostUSD)))
+	most := slices.MaxFunc(r.Summaries, func(a, b Summary) int { return cmp.Compare(a.Recall, b.Recall) })
+	if most.Recall > best.Recall {
+		out = append(out, fmt.Sprintf("Most bugs caught: %s (%.0f%%, precision %.0f%%)", most, 100*most.Recall, 100*most.Precision))
+	}
+	// Within 0.10 of the best F1 and without failures: the fastest and the
+	// cheapest of those are the practical choices.
 	near := slices.DeleteFunc(slices.Clone(r.Summaries), func(s Summary) bool {
-		return s.Recall < best.Recall-0.10 || s.Failed > 0
+		return s.F1 < best.F1-0.10 || s.Failed > 0
 	})
 	if len(near) > 1 {
 		fast := slices.MinFunc(near, func(a, b Summary) int { return cmp.Compare(a.MedianMs, b.MedianMs) })
-		out = append(out, fmt.Sprintf("Fastest within 10 points of that: %s (median %s, %.0f%%)", fast, seconds(fast.MedianMs), 100*fast.Recall))
+		out = append(out, fmt.Sprintf("Fastest within 0.10 F1 of that: %s (median %s, F1 %.2f)", fast, seconds(fast.MedianMs), fast.F1))
 		cheap := slices.MinFunc(near, func(a, b Summary) int { return compareCost(a.CostUSD, b.CostUSD) })
 		if cheap.CostUSD != nil {
-			out = append(out, fmt.Sprintf("Cheapest within 10 points of that: %s (%s, %.0f%%)", cheap, costText(cheap.CostUSD), 100*cheap.Recall))
+			out = append(out, fmt.Sprintf("Cheapest within 0.10 F1 of that: %s (%s, F1 %.2f)", cheap, costText(cheap.CostUSD), cheap.F1))
 		}
 	}
 	return out
@@ -104,7 +140,7 @@ func (r *Report) byBug() [][]string {
 					missedBy = append(missedBy, label)
 				}
 			}
-			rows = append(rows, []string{b.ID, fmt.Sprintf("%d/%d", caught, total), strings.Join(missedBy, ", ")})
+			rows = append(rows, []string{b.ID, c.TierName(), fmt.Sprintf("%d/%d", caught, total), strings.Join(missedBy, ", ")})
 		}
 	}
 	return rows
@@ -135,8 +171,10 @@ func (r *Report) intro() string {
 		len(r.Cases), r.Bugs(), r.Runs, r.GeneratedAt.Local().Format("2006-01-02 15:04"))
 }
 
-const notes = "Caught counts a bug when a finding near its line names it. Other findings caught no seeded bug: " +
-	"on buggy cases some may be real issues. Control FPs are medium or high findings on correct changes. " +
+const notes = "Models are ranked by F1, which combines bugs caught (recall) with precision. " +
+	"Caught counts a bug when a finding near its line names it. Precision is seeded bugs caught per finding on buggy cases; " +
+	"the other findings may include real issues, but a model that flags everything, or one bug many times, scores low. " +
+	"Control FPs are medium or high findings on correct changes. " +
 	"A failed review counts its case's bugs as missed. Times are wall time per review, with others in flight alongside."
 
 // printer writes formatted text, keeping the first error.
@@ -182,10 +220,10 @@ func (r *Report) WriteText(w io.Writer) error {
 	t = &printer{w: tw}
 	for _, row := range r.byBug() {
 		missed := ""
-		if row[2] != "" {
-			missed = "missed by " + row[2]
+		if row[3] != "" {
+			missed = "missed by " + row[3]
 		}
-		t.f("  %s\t%s\t%s\n", row[0], row[1], missed)
+		t.f("  %s\t%s\t%s\t%s\n", row[0], row[1], row[2], missed)
 	}
 	if t.err != nil {
 		return t.err
@@ -219,9 +257,9 @@ func (r *Report) WriteMarkdown(w io.Writer) error {
 			p.f("- **%s:** %s\n", label, rest)
 		}
 	}
-	p.f("\n## By bug\n\n| Bug | Caught | Missed by |\n|---|---|---|\n")
+	p.f("\n## By bug\n\n| Bug | Tier | Caught | Missed by |\n|---|---|---|---|\n")
 	for _, row := range r.byBug() {
-		p.f("| `%s` | %s | %s |\n", row[0], row[1], row[2])
+		p.f("| `%s` | %s | %s | %s |\n", row[0], row[1], row[2], row[3])
 	}
 	if f := r.failures(); len(f) > 0 {
 		p.f("\n## Failed or incomplete reviews\n\n")
