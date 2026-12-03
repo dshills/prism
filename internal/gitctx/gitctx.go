@@ -628,11 +628,50 @@ func gitOutput(args ...string) (string, error) {
 	return string(out), nil
 }
 
+type repoKey struct{}
+
+type repoSettings struct {
+	dir string
+	env []string
+}
+
+// WithRepo makes the git commands run with ctx run in dir (when not
+// empty) instead of the working directory, and with env (when not nil)
+// instead of the process environment. It is how a caller reads a
+// repository other than the one it runs in without changing either for
+// the whole process.
+func WithRepo(ctx context.Context, dir string, env []string) context.Context {
+	return context.WithValue(ctx, repoKey{}, repoSettings{dir: dir, env: env})
+}
+
+// Env is the environment WithRepo set on ctx for git, or nil for the
+// process's.
+func Env(ctx context.Context) []string {
+	s, _ := ctx.Value(repoKey{}).(repoSettings)
+	return s.env
+}
+
+// applyRepo gives cmd the directory and environment WithRepo set on ctx; a
+// directory cmd already has stands.
+func applyRepo(ctx context.Context, cmd *exec.Cmd) {
+	s, ok := ctx.Value(repoKey{}).(repoSettings)
+	if !ok {
+		return
+	}
+	if s.dir != "" && cmd.Dir == "" {
+		cmd.Dir = s.dir
+	}
+	if s.env != nil {
+		cmd.Env = s.env
+	}
+}
+
 // gitOutputCtx runs a git command respecting ctx cancellation and deadlines.
 // Stderr is captured explicitly so error messages include git's diagnostics.
 func gitOutputCtx(ctx context.Context, args ...string) (string, error) {
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", args...)
+	applyRepo(ctx, cmd)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {

@@ -209,5 +209,6 @@ func (u geminiUsage) usage() Usage {
 		OutputTokens:      u.CandidatesTokenCount + u.ThoughtsTokenCount,
 		ReasoningTokens:   u.ThoughtsTokenCount,
 		CachedInputTokens: u.CachedContentTokenCount,
+		CostMissing:       true, // Gemini reports no cost
 	}
 }

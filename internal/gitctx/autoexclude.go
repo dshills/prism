@@ -392,6 +392,7 @@ func revisionHeads(ctx context.Context, root, rev string) headReader {
 		paths = asked
 		cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
 		cmd.Dir = root
+		applyRepo(ctx, cmd)
 		cmd.Stdin = &in
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {

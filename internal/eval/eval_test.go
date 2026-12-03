@@ -234,3 +234,54 @@ func TestSummarize_RanksByF1(t *testing.T) {
 		t.Errorf("ranking = %s (F1 %.2f), %s (F1 %.2f)", got[0].Spec, got[0].F1, got[1].Spec, got[1].F1)
 	}
 }
+
+// One finding that matches two nearby bugs is one hit, so precision cannot
+// pass 100%.
+func TestEvaluate_OneFindingTwoBugs(t *testing.T) {
+	cases, err := SelectCases([]string{"prober"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cases[0]
+	lo, hi := c.Bugs[0].Line, c.Bugs[0].Line
+	for _, b := range c.Bugs {
+		lo, hi = min(lo, b.Line), max(hi, b.Line)
+	}
+	both := review.Finding{Title: "Data race on results, and the timeout is in seconds, not milliseconds",
+		Locations: []review.Location{{Path: c.Bugs[0].Path, Lines: review.LineRange{Start: lo, End: hi}}}}
+	fake := func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error) {
+		return &review.Report{Findings: []review.Finding{both}, Coverage: review.Coverage{Complete: true}}, nil
+	}
+	r := evaluate(context.Background(), fake, config.Default(), Spec{"p", "m", ""}, c, 1, gitctx.DiffResult{})
+	if len(r.Caught) != 2 || r.Hits != 1 {
+		t.Errorf("caught %v with %d hit(s); want both bugs from one hit", r.Caught, r.Hits)
+	}
+}
+
+// An incomplete review's findings count toward precision as its catches
+// count toward recall; an errored review has neither.
+func TestSummarize_IncompleteCounts(t *testing.T) {
+	s := Spec{"p", "m", ""}
+	got := Summarize([]Result{
+		{Spec: s, Case: "a", Complete: false, Caught: []string{"a/1"}, Hits: 1, Findings: make([]review.Finding, 4)},
+		{Spec: s, Case: "b", Error: "boom", Missed: []string{"b/1"}},
+	}, []Spec{s})[0]
+	if got.Hits != 1 || got.BuggyFindings != 4 || got.Caught != 1 || got.Expected != 2 {
+		t.Errorf("summary = hits %d of %d findings, caught %d of %d", got.Hits, got.BuggyFindings, got.Caught, got.Expected)
+	}
+}
+
+// A model listed twice is reviewed once per case and run.
+func TestRun_DuplicateSpecs(t *testing.T) {
+	s := Spec{"p", "m", ""}
+	fake := func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error) {
+		return &review.Report{Coverage: review.Coverage{Complete: true}}, nil
+	}
+	rep, err := Run(context.Background(), Options{Specs: []Spec{s, s}, Cases: []string{"prober"}, Config: config.Default(), review: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Results) != 1 || len(rep.Summaries) != 1 || rep.Summaries[0].Reviews != 1 {
+		t.Errorf("%d results, %d summaries; want one of each", len(rep.Results), len(rep.Summaries))
+	}
+}

@@ -222,6 +222,15 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if len(opts.Specs) == 0 {
 		return nil, fmt.Errorf("no models to evaluate")
 	}
+	// A model listed twice is evaluated once: twice would double its runs
+	// and cost while Runs still said one count.
+	var specs []Spec
+	for _, s := range opts.Specs {
+		if !slices.Contains(specs, s) {
+			specs = append(specs, s)
+		}
+	}
+	opts.Specs = specs
 	cases, err := SelectCases(opts.Cases, opts.Tier)
 	if err != nil {
 		return nil, err
@@ -292,7 +301,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			cfg := reviewConfig(opts.Config, j.spec, tmp)
-			rctx := review.WithThrottle(ctx, throttles[j.spec.Provider])
+			// The review's own git calls get the cases' clean environment
+			// too; each names its directory itself.
+			rctx := review.WithThrottle(gitctx.WithRepo(ctx, "", gitEnv()), throttles[j.spec.Provider])
 			if opts.Timeout > 0 {
 				var cancel context.CancelFunc
 				rctx, cancel = context.WithTimeout(rctx, opts.Timeout)
@@ -378,7 +389,7 @@ func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffRes
 		}
 	}
 	r.Extra = len(m.Extra)
-	r.Hits = len(m.Caught)
+	r.Hits = m.Hits
 	r.FalsePositives = m.FalsePositives(c)
 	return r
 }
@@ -411,7 +422,10 @@ func Summarize(results []Result, specs []Spec) []Summary {
 			t.Caught += len(r.Caught)
 			t.Expected += bugs
 			s.Tiers[r.Tier] = t
-			if !r.Failed() {
+			// Every review with findings counts toward precision, an
+			// incomplete one too, as its catches count toward recall; a
+			// review that errored has neither.
+			if r.Error == "" {
 				s.Hits += r.Hits
 				s.BuggyFindings += len(r.Findings)
 			}

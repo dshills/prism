@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/gitctx"
@@ -194,11 +193,12 @@ func Materialize(ctx context.Context, c Case, dir string) error {
 // gitEnv is the environment for git: the process's without any GIT_
 // variable, since those can point git at another repository or configure
 // it (a git hook that runs prism sets several), and without the user's
-// global and system config.
+// global and system config. Names are matched without regard to case, as
+// Windows does.
 func gitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GIT_") {
+		if strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
 			continue
 		}
 		env = append(env, kv)
@@ -230,25 +230,14 @@ func copyTree(root, dir string) error {
 	})
 }
 
-// chdirMu serializes CaseDiff's working-directory changes.
-var chdirMu sync.Mutex
-
 // CaseDiff is the review input for a case materialized at dir: its HEAD
-// commit, as `prism review commit HEAD` reads it. gitctx reads the
-// repository it runs in, so this changes the working directory for the
-// call; it must not run alongside anything else that depends on it.
+// commit, as `prism review commit HEAD` reads it. git runs in dir with the
+// environment Materialize uses: no GIT_ variable (a git hook that runs
+// prism sets GIT_DIR, which would point the diff at the hook's repository)
+// and none of the user's git config. Neither the working directory nor the
+// process environment changes.
 func CaseDiff(ctx context.Context, dir string, opts gitctx.DiffOptions) (gitctx.DiffResult, error) {
-	chdirMu.Lock()
-	defer chdirMu.Unlock()
-	wd, err := os.Getwd()
-	if err != nil {
-		return gitctx.DiffResult{}, err
-	}
-	if err := os.Chdir(dir); err != nil {
-		return gitctx.DiffResult{}, err
-	}
-	defer func() { _ = os.Chdir(wd) }()
-	return gitctx.Commit(ctx, "HEAD", "", opts)
+	return gitctx.Commit(gitctx.WithRepo(ctx, dir, gitEnv()), "HEAD", "", opts)
 }
 
 // DiffOptions are the diff options a review with cfg uses, as the CLI sets

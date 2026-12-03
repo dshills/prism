@@ -76,7 +76,7 @@ func TestWafer_Review(t *testing.T) {
 		body["reasoning_effort"] != "high" || body["response_format"] == nil {
 		t.Errorf("request = %v", body)
 	}
-	want := Usage{InputTokens: 900, OutputTokens: 120, ReasoningTokens: 100, CachedInputTokens: 800}
+	want := Usage{InputTokens: 900, OutputTokens: 120, ReasoningTokens: 100, CachedInputTokens: 800, CostMissing: true}
 	if resp.Content != `{"findings":[]}` || resp.Provider != "wafer" || resp.Model != "DeepSeek-V4.1-Flash" || resp.Usage != want {
 		t.Errorf("response = %+v", resp)
 	}

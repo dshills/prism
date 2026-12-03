@@ -57,10 +57,19 @@ type Usage struct {
 	// ReportedCostUSD is what the call cost in US dollars, where the
 	// provider reports it (OpenRouter's usage.cost). It is the charge
 	// itself, so it wins over a price table's estimate. CostReported tells a
-	// free call (0, reported) from a provider that reports none.
+	// free call (0, reported) from a provider that reports none, and
+	// CostMissing marks a sum that includes a call whose cost was not
+	// reported, so the sum falls short of the charge: only a sum with every
+	// call's cost (CostComplete) stands for the charge. Every provider sets
+	// one or the other on each call's usage.
 	ReportedCostUSD float64 `json:"-"`
 	CostReported    bool    `json:"-"`
+	CostMissing     bool    `json:"-"`
 }
+
+// CostComplete reports whether ReportedCostUSD is the charge for every call
+// summed in u.
+func (u Usage) CostComplete() bool { return u.CostReported && !u.CostMissing }
 
 // Add adds o to u.
 func (u *Usage) Add(o Usage) {
@@ -70,6 +79,7 @@ func (u *Usage) Add(o Usage) {
 	u.CachedInputTokens += o.CachedInputTokens
 	u.ReportedCostUSD += o.ReportedCostUSD
 	u.CostReported = u.CostReported || o.CostReported
+	u.CostMissing = u.CostMissing || o.CostMissing
 }
 
 // CallsOf is how many model calls a Review made, from its response.

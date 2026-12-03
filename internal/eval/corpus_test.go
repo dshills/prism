@@ -122,3 +122,52 @@ func TestScore_Also(t *testing.T) {
 		t.Error("a finding elsewhere should not")
 	}
 }
+
+// Run from a git hook, GIT_DIR points at the hook's repository; the case's
+// diff must still be the case's, and the variable comes back afterwards.
+func TestCaseDiff_IgnoresGitEnv(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found")
+	}
+	cases, err := SelectCases([]string{"prober"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := Materialize(t.Context(), cases[0], dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repo"))
+	wd, _ := os.Getwd()
+	diff, err := CaseDiff(t.Context(), dir, DiffOptions(config.Default()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diff.Diff, "health/prober.go") {
+		t.Errorf("diff is not the case's:\n%.300s", diff.Diff)
+	}
+	// Neither the process environment nor the working directory changes.
+	if now, _ := os.Getwd(); now != wd || !strings.HasSuffix(os.Getenv("GIT_DIR"), "not-a-repo") {
+		t.Errorf("process changed: wd %q (was %q), GIT_DIR=%q", now, wd, os.Getenv("GIT_DIR"))
+	}
+}
+
+// Hits are a one-to-one matching: two findings on bug A and one finding on
+// both B and C are two hits, not three.
+func TestScore_HitsMatching(t *testing.T) {
+	c := Case{ID: "c", Bugs: []Bug{
+		{ID: "c/a", Loc: Loc{Path: "x.go", Tolerance: 1, Line: 10}, Keywords: []string{"alpha"}},
+		{ID: "c/b", Loc: Loc{Path: "x.go", Tolerance: 1, Line: 30}, Keywords: []string{"beta"}},
+		{ID: "c/c", Loc: Loc{Path: "x.go", Tolerance: 1, Line: 32}, Keywords: []string{"gamma"}},
+	}}
+	at := func(start, end int, title string) review.Finding {
+		return review.Finding{Title: title, Locations: []review.Location{{Path: "x.go", Lines: review.LineRange{Start: start, End: end}}}}
+	}
+	m := Score(c, []review.Finding{at(10, 10, "alpha"), at(10, 10, "alpha again"), at(30, 32, "beta and gamma")})
+	if len(m.Caught) != 3 || m.Hits != 2 {
+		t.Errorf("caught %d, hits %d; want 3 caught from 2 hits", len(m.Caught), m.Hits)
+	}
+	if m := Score(c, []review.Finding{at(10, 10, "alpha"), at(30, 30, "beta"), at(32, 32, "gamma")}); m.Hits != 3 {
+		t.Errorf("three findings on three bugs: %d hits, want 3", m.Hits)
+	}
+}

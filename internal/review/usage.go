@@ -28,6 +28,9 @@ type TokenUsage struct {
 type usageLedger map[string]*TokenUsage
 
 func (l *usageLedger) add(provider, model string, u providers.Usage) {
+	// A response with no usage at all adds nothing. One that reports no
+	// tokens but marks its cost missing still counts: without it, a sum of
+	// the other calls' reported costs would pass for the whole charge.
 	if u == (providers.Usage{}) {
 		return
 	}
@@ -122,11 +125,12 @@ func priceOf(provider, model string, configured map[string]config.Price) (config
 }
 
 // priceTokens sets each entry's estimated cost where its price is known. A
-// cost the provider reported for the calls (OpenRouter's) is the charge
-// itself, so it wins over a price.
+// cost the provider reported for every call (OpenRouter's) is the charge
+// itself, so it wins over a price; one reported for only some calls falls
+// short of the charge, so the price decides.
 func priceTokens(tokens []TokenUsage, configured map[string]config.Price) {
 	for i, t := range tokens {
-		if t.CostReported {
+		if t.CostComplete() {
 			cost := t.ReportedCostUSD
 			tokens[i].CostUSD = &cost
 			continue

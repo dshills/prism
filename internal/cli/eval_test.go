@@ -24,6 +24,8 @@ func TestEvalSpecs(t *testing.T) {
 	for _, c := range []struct{ models, efforts, want string }{
 		// No --models: the configured model, at its effort.
 		{"", "", "wafer:GLM-5.3@low"},
+		// Whitespace is no efforts: the configured one stands.
+		{"", "  ", "wafer:GLM-5.3@low"},
 		// --efforts replaces the configured effort.
 		{"", "none,high", "wafer:GLM-5.3@none wafer:GLM-5.3@high"},
 		// Specs with an @effort keep it; the others take each listed one.

@@ -47,6 +47,25 @@ func TestRefusedOutputLimit(t *testing.T) {
 			65536, 8192, true},
 		{"less-or-equal bound", &requestError{status: 400, body: `{"error":{"message":"max_tokens must be <= 8192 (prompt: 30000 tokens)"}}`},
 			65536, 8192, true},
+		// A strict bound is one past the most allowed.
+		{"strict less-than bound", &requestError{status: 400, body: `{"error":{"message":"max_tokens must be < 8192"}}`},
+			65536, 8191, true},
+		// A rate or request limit is never the output cap, even when cued.
+		{"rate limit of", &requestError{status: 400, body: `{"error":{"message":"max_tokens 65536 exceeds cap 4096; rate limit of 1000 requests"}}`},
+			65536, 4096, true},
+		// Words that merely contain a rate word do not count.
+		{"requested and generated", &requestError{status: 400, body: `{"error":{"message":"max_tokens requested must be < 8192 tokens generated"}}`},
+			65536, 8191, true},
+		{"requests before the cap", &requestError{status: 400, body: `{"error":{"message":"requests: max_tokens < 8192"}}`},
+			65536, 8191, true},
+		{"tokens per minute", &requestError{status: 400, body: `{"error":{"message":"max_tokens 65536 exceeds the cap of 16384 output tokens; account limit of 1000 tokens per minute"}}`},
+			65536, 16384, true},
+		{"tokens/min", &requestError{status: 400, body: `{"error":{"message":"max_tokens limited to 4096; account limit of 10000 tokens/min"}}`},
+			65536, 4096, true},
+		{"long rate clause", &requestError{status: 400, body: `{"error":{"message":"max_tokens exceeds cap 4096; rate limit for your account is at most 10000"}}`},
+			65536, 4096, true},
+		{"requests per minute", &requestError{status: 400, body: `{"error":{"message":"max_tokens is limited to 16000 for this tier (up to 30000 requests per day)"}}`},
+			65536, 16000, true},
 		// With no cue, the largest number below the request still stands.
 		{"uncued", &requestError{status: 400, body: `{"error":{"message":"max_tokens 65536 invalid for model, use 16384"}}`},
 			65536, 16384, true},

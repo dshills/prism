@@ -62,7 +62,18 @@ var (
 // not cue theirs. The list keeps to how providers word a cap; looser words ("limit is",
 // "allowed") also come before rate limits and input sizes.
 var limitCues = []string{"at most", "up to", "maximum", "maximum of", "maximum is",
-	"limit of", "limited to", ">", "<"} // "<" is also "<=", whose '=' hasCue trims
+	"limit of", "limited to", "cap", "cap of", "capped at", ">", "<"} // "<" is also "<=", whose '=' hasCue trims
+
+// rateBefore, as a whole word in the clause before a number, and
+// rateUnits, as the words right after it, mark the number as a rate or
+// request limit, never an output cap, whatever cues it: "rate limit of
+// 1000", "1000 requests", "1000 tokens per minute". Whole words, so
+// "requested" or "generated" do not count, and "requests" before a number
+// says nothing about the number itself.
+var (
+	rateBefore = regexp.MustCompile(`\brate\b`)
+	rateUnits  = regexp.MustCompile(`^\s*(tokens?\s*)?(requests\b|rpm\b|rps\b|rpd\b|tpm\b|per (minute|second|hour|day)\b|/\s*(min|minute|s|sec|second|hour|day)\b)`)
+)
 
 // cueWindow is how far before a number its cue may start.
 const cueWindow = 24
@@ -101,9 +112,18 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 			continue
 		}
 		// Offsets are into body: lowercasing can change byte lengths, so
-		// only the window is lowercased.
-		isCued := exclusive[m[0]] || hasCue(strings.ToLower(re.body[max(0, m[0]-cueWindow):m[0]]))
-		if exclusive[m[0]] {
+		// only the windows around the number are lowercased.
+		before := strings.ToLower(re.body[max(0, m[0]-cueWindow):m[0]])
+		after := strings.ToLower(re.body[m[1]:min(len(re.body), m[1]+cueWindow)])
+		// The rate check reads the number's whole clause, however long; the
+		// cue must sit right before the number.
+		if isRate(strings.ToLower(re.body[:m[0]]), after) {
+			continue
+		}
+		isCued := exclusive[m[0]] || hasCue(before)
+		// The end of a half-open range, or a strict "< n", is one past the
+		// most the model takes.
+		if exclusive[m[0]] || strictLess(before) {
 			n--
 		}
 		if n < 256 || n >= requested {
@@ -116,6 +136,21 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 	}
 	best := cmp.Or(cued, largest)
 	return best, best > 0
+}
+
+// strictLess reports whether the text before a number ends in "<" but not
+// "<=": a strict bound, which the number itself does not meet.
+func strictLess(before string) bool {
+	return strings.HasSuffix(strings.TrimRight(before, " \t\r\n:"), "<")
+}
+
+// isRate reports whether the text around a number marks it as a rate or
+// request limit: the clause before it, or the words right after it.
+func isRate(before, after string) bool {
+	if i := strings.LastIndexAny(before, ";,."); i >= 0 {
+		before = before[i+1:]
+	}
+	return rateBefore.MatchString(before) || rateUnits.MatchString(after)
 }
 
 // hasCue reports whether the text just before a number ends in one of

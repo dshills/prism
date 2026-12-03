@@ -656,6 +656,7 @@ type execGit struct{}
 func (execGit) Run(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	cmd.Env = gitctx.Env(ctx) // nil: the process's
 	out, err := cmd.Output()
 	return string(out), err
 }

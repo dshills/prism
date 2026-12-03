@@ -77,6 +77,13 @@ func TestPriceTokens_ReportedCost(t *testing.T) {
 	if c := tokens[3].CostUSD; c == nil || *c != 0 {
 		t.Errorf("free call: %v, want a reported 0", c)
 	}
+	// Some calls with a reported cost and some without: the sum falls short
+	// of the charge, so it is not taken as the cost.
+	partial := []TokenUsage{{Provider: "openrouter", Model: "m", Usage: providers.Usage{ReportedCostUSD: 0.05, CostReported: true, CostMissing: true}}}
+	priceTokens(partial, nil)
+	if partial[0].CostUSD != nil {
+		t.Errorf("partially reported cost: %v, want unknown", *partial[0].CostUSD)
+	}
 	// Reported costs count as known, so the footer shows them.
 	if line := (Coverage{Tokens: []TokenUsage{tokens[0], tokens[3]}}).TokensLine(); !strings.Contains(line, "~$0.05") {
 		t.Errorf("TokensLine = %q, want the reported cost", line)

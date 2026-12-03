@@ -290,6 +290,8 @@ func (u openaiUsage) usage() Usage {
 	}
 	if u.Cost != nil {
 		usage.ReportedCostUSD, usage.CostReported = *u.Cost, true
+	} else {
+		usage.CostMissing = true
 	}
 	return usage
 }

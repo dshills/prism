@@ -232,5 +232,6 @@ func (u anthropicUsage) usage() Usage {
 		InputTokens:       u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
 		OutputTokens:      u.OutputTokens,
 		CachedInputTokens: u.CacheReadInputTokens,
+		CostMissing:       true, // Anthropic reports no cost
 	}
 }

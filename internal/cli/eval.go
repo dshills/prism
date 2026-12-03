@@ -201,7 +201,7 @@ func evalSpecs(cfg config.Config, models, efforts string) ([]eval.Spec, error) {
 	var specs []eval.Spec
 	if strings.TrimSpace(models) == "" {
 		specs = []eval.Spec{{Provider: cfg.Provider, Model: cfg.Model, Effort: cfg.ReasoningEffort}}
-		if efforts != "" {
+		if len(splitComma(efforts)) > 0 {
 			specs[0].Effort = ""
 		}
 	} else {
