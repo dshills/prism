@@ -51,6 +51,10 @@ func sendCapped(req ReviewRequest, c *outputCap, send func(ReviewRequest) (Revie
 // OpenAI's two, Anthropic's, Gemini's (in either case).
 var outputLimitFields = []string{"max_tokens", "max_completion_tokens", "max_output_tokens", "maxoutputtokens"}
 
+// minOutputCap is the smallest number taken as an output cap. Smaller numbers
+// in a refusal are model names, versions and tags.
+const minOutputCap = 256
+
 var (
 	limitNumber = regexp.MustCompile(`\d[\d,]*`)
 	// limitRange is "[1, 8193)": its upper bound is exclusive.
@@ -81,6 +85,10 @@ var (
 
 // cueWindow is how far before a number its cue may start.
 const cueWindow = 24
+
+// compareWindow is how far before a number the other side of a comparison
+// with it is read: room for "max_completion_tokens:" with a number and "<=".
+const compareWindow = 64
 
 // refusedOutputLimit reports whether err is the model refusing requested as
 // its output limit, and the most it takes: the largest number in the refusal
@@ -138,16 +146,19 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 			continue
 		}
 		// In "4096 < 8192" the number right of "<" is only compared with.
-		if comparedLess(before) {
+		// The left side may be a field's value, so its window holds the
+		// longest field name as well.
+		left := strings.ToLower(re.body[max(0, m[0]-compareWindow):m[0]])
+		if comparedLess(left, requested) {
 			continue
 		}
 		isCued := exclusive[m[0]] || hasCue(before)
 		// The end of a half-open range, or a strict "< n", is one past the
 		// most the model takes.
-		if exclusive[m[0]] || strictLess(before) {
+		if exclusive[m[0]] || strictLess(left, requested) {
 			n--
 		}
-		if n < 256 || n >= requested {
+		if n < minOutputCap || n >= requested {
 			continue
 		}
 		largest = max(largest, n)
@@ -160,36 +171,57 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 }
 
 // lessLeft reports whether the text before a number ends in "<" or "<=",
-// and if so, whether a number stands on the other side of it.
-func lessLeft(before string) (less, numeric bool) {
+// and if so, the number standing on the other side of it, if any.
+func lessLeft(before string) (less bool, left int, numeric bool) {
 	before = strings.TrimRight(before, " \t\r\n:=")
 	if !strings.HasSuffix(before, "<") {
-		return false, false
+		return false, 0, false
 	}
-	left := strings.TrimRight(strings.TrimSuffix(before, "<"), " \t\r\n")
-	return true, endsInNumber(left)
+	left, numeric = trailingNumber(strings.TrimRight(strings.TrimSuffix(before, "<"), " \t\r\n"))
+	return true, left, numeric
 }
 
-// endsInNumber reports whether s ends in a standalone number: digits (with
-// thousands commas or a decimal part) that are not the tail of a word, so
-// "4096" and "4096.0" are numbers, while the "4" of "gpt-4", "v4" or
-// "llama:4" and the "1" of "gpt-4.1" are not.
-func endsInNumber(s string) bool {
+// trailingNumber returns the standalone number s ends in: digits (with
+// thousands commas or a decimal part, whose integer part it returns) that
+// are not the tail of a word, so "4096" and "4096.0" are numbers, while the
+// "4" of "gpt-4", "v4" or "llama:4" and the "1" of "gpt-4.1" are not. After
+// a colon, the digits are a field's value only after an output-limit field
+// or "limit" ("max_tokens:4096", "limit:4096").
+func trailingNumber(s string) (int, bool) {
 	head := strings.TrimRight(s, "0123456789,")
-	if len(head) == len(s) || strings.Trim(s[len(head):], ",") == "" {
-		return false
+	digits := strings.ReplaceAll(s[len(head):], ",", "")
+	if digits == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		return 0, false
 	}
 	if head == "" {
-		return true
+		return n, true
 	}
 	c := head[len(head)-1]
 	if c == '.' && len(head) > 1 && head[len(head)-2] >= '0' && head[len(head)-2] <= '9' {
-		return endsInNumber(head[:len(head)-1]) // the integer part of a decimal
+		return trailingNumber(head[:len(head)-1]) // the integer part of a decimal
 	}
 	if c == ':' && len(head) > 1 && isWordByte(head[len(head)-2]) {
-		return false // a tag joined to a name, "llama:3"
+		return n, colonValue(head[:len(head)-1])
 	}
-	return !isWordByte(c) && c != '-' && c != '.' && c != '/'
+	return n, !isWordByte(c) && c != '-' && c != '.' && c != '/'
+}
+
+// colonValue reports whether a number joined by a colon to name is the
+// value of a field named name, an output limit or "limit", rather than a
+// model's tag: "llama:3", or "mistral-large:2407", which is not small.
+func colonValue(name string) bool {
+	start := len(name)
+	for start > 0 && isWordByte(name[start-1]) {
+		start--
+	}
+	field := name[start:]
+	return strings.EqualFold(field, "limit") || slices.ContainsFunc(outputLimitFields, func(f string) bool {
+		return strings.EqualFold(field, f)
+	})
 }
 
 func isWordByte(c byte) bool {
@@ -197,19 +229,20 @@ func isWordByte(c byte) bool {
 }
 
 // strictLess reports whether the text before a number ends in "<" but not
-// "<=", after a word: "max_tokens must be < 8192" is a strict bound the
-// number itself does not meet.
-func strictLess(before string) bool {
-	less, numeric := lessLeft(before)
-	return less && !numeric && !strings.HasSuffix(strings.TrimRight(before, " \t\r\n:"), "<=")
+// "<=", as a bound the number itself does not meet: after a word, "max_tokens
+// must be < 8192", or after the amount requested, "max_tokens: 65536 < 8192".
+func strictLess(before string, requested int) bool {
+	less, left, numeric := lessLeft(before)
+	return less && (!numeric || left >= requested) && !strings.HasSuffix(strings.TrimRight(before, " \t\r\n:"), "<=")
 }
 
 // comparedLess reports whether the number is the right side of a
-// comparison with another number, "4096 < 65536": the larger side, usually
-// the amount requested, and never the cap.
-func comparedLess(before string) bool {
-	less, numeric := lessLeft(before)
-	return less && numeric
+// comparison with a number under the amount requested, "4096 < 65536": the
+// larger side, usually the amount requested, and never the cap. Compared with
+// the request itself or more, "65536 < 8192", the right side is the bound.
+func comparedLess(before string, requested int) bool {
+	less, left, numeric := lessLeft(before)
+	return less && numeric && left < requested
 }
 
 // isRate reports whether the text around a number marks it as a rate or

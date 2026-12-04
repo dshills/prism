@@ -84,6 +84,28 @@ func TestRefusedOutputLimit(t *testing.T) {
 			65536, 8191, true},
 		{"model tag before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens for llama:3 < 8192"}}`},
 			65536, 8191, true},
+		// After a colon, an output field's value or a number too large for
+		// a tag is a number compared with.
+		{"field value with no space before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens:4096 < 8192"}}`},
+			65536, 4096, true},
+		{"longest field's value before <", &requestError{status: 400, body: `{"error":{"message":"max_completion_tokens:4096 < 8192"}}`},
+			65536, 4096, true},
+		{"camelCase field value before <", &requestError{status: 400, body: `{"error":{"message":"maxOutputTokens:4,096 < 8192"}}`},
+			65536, 4096, true},
+		{"large value after a colon before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens limit:4096 < 8192"}}`},
+			65536, 4096, true},
+		// A comparison with the request, or more, leaves its right side
+		// the bound, as it is after a model's tag, however large.
+		{"request left of <", &requestError{status: 400, body: `{"error":{"message":"max_tokens:65536 < 8192"}}`},
+			65536, 8191, true},
+		{"request left of <=", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 65536 <= 8192"}}`},
+			65536, 8192, true},
+		{"dated model tag before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens for model:20241022 < 8192"}}`},
+			65536, 8191, true},
+		{"four-digit model tag before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens for mistral-large:2407 < 8192"}}`},
+			65536, 8191, true},
+		{"decimal field value before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens:4096.0 < 8192"}}`},
+			65536, 4096, true},
 		{"decimal left of <", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 4096.0 < 8192"}}`},
 			65536, 4096, true},
 		{"right side of a comparison", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 4096 < 8192"}}`},
@@ -240,14 +262,19 @@ func hasStructuredOutput(body map[string]any) bool {
 	return ok
 }
 
-func TestEndsInNumber(t *testing.T) {
-	for in, want := range map[string]bool{
-		"max_tokens: 4096": true, "4096": true, "(65,536": true, "x = 12": true,
-		"1.5": true, "max_tokens: 4096.0": true, "limit: 7": true,
-		"gpt-4": false, "v4": false, "model_2": false, "gpt-4.1": false, "llama:3": false, "for": false, "": false, "a,": false, ".5": false,
+func TestTrailingNumber(t *testing.T) {
+	for in, want := range map[string]int{
+		"max_tokens: 4096": 4096, "4096": 4096, "(65,536": 65536, "x = 12": 12,
+		"1.5": 1, "max_tokens: 4096.0": 4096, "limit: 7": 7,
+		"max_tokens:4096": 4096, "maxOutputTokens:4,096": 4096, "max_tokens:7": 7, "limit:4096": 4096,
+		"gpt-4": -1, "v4": -1, "model_2": -1, "gpt-4.1": -1, "llama:3": -1, "mistral-large:2407": -1, "model:20241022": -1, "for": -1, "": -1, "a,": -1, ".5": -1,
 	} {
-		if got := endsInNumber(in); got != want {
-			t.Errorf("endsInNumber(%q) = %v, want %v", in, got, want)
+		got, ok := trailingNumber(in)
+		if !ok {
+			got = -1
+		}
+		if got != want {
+			t.Errorf("trailingNumber(%q) = %d, %v; want %d", in, got, ok, want)
 		}
 	}
 }
