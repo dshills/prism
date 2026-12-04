@@ -167,7 +167,33 @@ func lessLeft(before string) (less, numeric bool) {
 		return false, false
 	}
 	left := strings.TrimRight(strings.TrimSuffix(before, "<"), " \t\r\n")
-	return true, left != "" && left[len(left)-1] >= '0' && left[len(left)-1] <= '9'
+	return true, endsInNumber(left)
+}
+
+// endsInNumber reports whether s ends in a standalone number: digits (with
+// thousands commas or a decimal part) that are not the tail of a word, so
+// "4096" and "4096.0" are numbers, while the "4" of "gpt-4", "v4" or
+// "llama:4" and the "1" of "gpt-4.1" are not.
+func endsInNumber(s string) bool {
+	head := strings.TrimRight(s, "0123456789,")
+	if len(head) == len(s) || strings.Trim(s[len(head):], ",") == "" {
+		return false
+	}
+	if head == "" {
+		return true
+	}
+	c := head[len(head)-1]
+	if c == '.' && len(head) > 1 && head[len(head)-2] >= '0' && head[len(head)-2] <= '9' {
+		return endsInNumber(head[:len(head)-1]) // the integer part of a decimal
+	}
+	if c == ':' && len(head) > 1 && isWordByte(head[len(head)-2]) {
+		return false // a tag joined to a name, "llama:3"
+	}
+	return !isWordByte(c) && c != '-' && c != '.' && c != '/'
+}
+
+func isWordByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
 }
 
 // strictLess reports whether the text before a number ends in "<" but not

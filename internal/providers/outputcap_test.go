@@ -79,6 +79,13 @@ func TestRefusedOutputLimit(t *testing.T) {
 			65536, 4096, true},
 		{"rate interval is not a cap", &requestError{status: 400, body: `{"error":{"message":"max_tokens: account limit 10000 tokens per 3600 seconds; cap 4096"}}`},
 			65536, 4096, true},
+		// The digit ending a model name is not a number compared with.
+		{"model name before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens for gpt-4 < 8192"}}`},
+			65536, 8191, true},
+		{"model tag before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens for llama:3 < 8192"}}`},
+			65536, 8191, true},
+		{"decimal left of <", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 4096.0 < 8192"}}`},
+			65536, 4096, true},
 		{"right side of a comparison", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 4096 < 8192"}}`},
 			65536, 4096, true},
 		{"rate whose subject is max_tokens", &requestError{status: 400, body: `{"error":{"message":"max_tokens cap 4096; rate limit for max_tokens is at most 10000"}}`},
@@ -231,4 +238,16 @@ func hasStructuredOutput(body map[string]any) bool {
 	}
 	_, ok = oc["format"]
 	return ok
+}
+
+func TestEndsInNumber(t *testing.T) {
+	for in, want := range map[string]bool{
+		"max_tokens: 4096": true, "4096": true, "(65,536": true, "x = 12": true,
+		"1.5": true, "max_tokens: 4096.0": true, "limit: 7": true,
+		"gpt-4": false, "v4": false, "model_2": false, "gpt-4.1": false, "llama:3": false, "for": false, "": false, "a,": false, ".5": false,
+	} {
+		if got := endsInNumber(in); got != want {
+			t.Errorf("endsInNumber(%q) = %v, want %v", in, got, want)
+		}
+	}
 }
