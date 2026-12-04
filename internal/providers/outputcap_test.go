@@ -94,12 +94,14 @@ func TestRefusedOutputLimit(t *testing.T) {
 			65536, 4096, true},
 		{"large value after a colon before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens limit:4096 < 8192"}}`},
 			65536, 4096, true},
-		// A comparison with the request, or more, leaves its right side
-		// the bound, as it is after a model's tag, however large.
+		// A comparison with the request itself leaves its right side the
+		// bound, as it is after a model's tag, however large.
 		{"request left of <", &requestError{status: 400, body: `{"error":{"message":"max_tokens:65536 < 8192"}}`},
 			65536, 8191, true},
 		{"request left of <=", &requestError{status: 400, body: `{"error":{"message":"max_tokens: 65536 <= 8192"}}`},
 			65536, 8192, true},
+		{"unrelated comparison above the request", &requestError{status: 400, body: `{"error":{"message":"max_tokens is invalid; input tokens: 131072 < 32768"}}`},
+			65536, 0, false},
 		{"dated model tag before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens for model:20241022 < 8192"}}`},
 			65536, 8191, true},
 		{"four-digit model tag before <", &requestError{status: 400, body: `{"error":{"message":"max_tokens for mistral-large:2407 < 8192"}}`},

@@ -233,16 +233,18 @@ func isWordByte(c byte) bool {
 // must be < 8192", or after the amount requested, "max_tokens: 65536 < 8192".
 func strictLess(before string, requested int) bool {
 	less, left, numeric := lessLeft(before)
-	return less && (!numeric || left >= requested) && !strings.HasSuffix(strings.TrimRight(before, " \t\r\n:"), "<=")
+	return less && (!numeric || left == requested) && !strings.HasSuffix(strings.TrimRight(before, " \t\r\n:"), "<=")
 }
 
 // comparedLess reports whether the number is the right side of a
-// comparison with a number under the amount requested, "4096 < 65536": the
-// larger side, usually the amount requested, and never the cap. Compared with
-// the request itself or more, "65536 < 8192", the right side is the bound.
+// comparison with a number other than the amount requested, "4096 < 65536":
+// the larger side, usually the amount requested, and never the cap; a
+// comparison of something else, "input tokens: 131072 < 32768", is not about
+// the cap either. Compared with the request itself, "65536 < 8192", the
+// right side is the bound.
 func comparedLess(before string, requested int) bool {
 	less, left, numeric := lessLeft(before)
-	return less && numeric && left < requested
+	return less && numeric && left != requested
 }
 
 // isRate reports whether the text around a number marks it as a rate or
