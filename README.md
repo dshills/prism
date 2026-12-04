@@ -491,7 +491,7 @@ Prism asks every provider for its findings in the provider's structured-output m
 
 Every report includes what the review cost in tokens, by model, under `coverage.tokens`: input (including any read from a prompt cache), output (including hidden reasoning), and the cached and reasoning parts where the provider reports them. Text and markdown add a footer line such as `Tokens: 12,400 in (8,000 cached) / 1,830 out (900 reasoning) — ~$0.06`.
 
-The cost is shown only when every model's cost is known. OpenRouter reports what each call cost, so its cost is the actual charge. For other providers it's an estimate from the model's price: cached input is counted at the full input price, so it's an upper bound. Claude models have built-in prices (Anthropic's API rates as of 2026-09-25), and Ollama is free. Set others, or override a built-in price, in US dollars per million tokens:
+The cost is shown only when every model's cost is known. OpenRouter reports what each call cost, so its cost is the actual charge. If any of a model's calls didn't report one, prism doesn't show the reported part as the whole; it estimates from `prices` instead, or shows the cost as unknown. For other providers it's an estimate from the model's price: cached input is counted at the full input price, so it's an upper bound. Claude models have built-in prices (Anthropic's API rates as of 2026-09-25), and Ollama is free. Set others, or override a built-in price, in US dollars per million tokens:
 
 ```json
 { "prices": { "openai:gpt-6.1-sol": { "input": 3.0, "output": 12.0 } } }
@@ -502,6 +502,14 @@ Cut-off responses and repair calls count too. A run replayed entirely from cache
 ### Cut-off Responses
 
 Every request initially allows up to 32768 output tokens, and on reasoning models hidden reasoning counts toward it too. Prism checks why each response stopped: Anthropic `stop_reason: max_tokens`, OpenAI and Ollama `finish_reason: length`, Gemini `finishReason: MAX_TOKENS`. A cut-off answer is never parsed. Instead the part is split in half, by file or (for one file) by hunk, and each half is reviewed, up to four levels deep. A part that can't be split is asked once more with twice the limit (65536 tokens). If it's still cut off, it's listed under `coverage.skipped` and the review is incomplete (exit 5), rather than reporting a partial list. `coverage.splits` counts the halvings. Wafer requests allow up to 15 minutes for these larger reasoning responses.
+
+Some models take fewer output tokens than prism asks for, and refuse the request (400 or 422) rather than answer within their own cap. When the refusal names the output field (`max_tokens`, `max_completion_tokens`, `max_output_tokens` or `maxOutputTokens`) and the model's cap, prism asks again at that cap and keeps using it for the rest of the run. Examples: Anthropic's "max_tokens: 65536 > 64000", OpenAI's "supports at most 32768 completion tokens". Prism reads the cap carefully:
+- It prefers a number right after a cue ("at most", "up to", "limited to", "cap", ">", "<"). A strict bound ("< 8192", or the end of a range like "[1, 8193)") gives one less.
+- Rate limits ("10000 tokens per minute", "1000 requests") are never taken as the cap.
+- Model names are not numbers: the "4" of `gpt-4` or the "3" of `llama:3`. A field's value is, even without a space: `max_tokens:4096`.
+- In a comparison, "4096 < 65536", the right side is the cap only when the left side is the amount prism asked for.
+
+A refusal with no cap in it fails as before.
 
 A response that isn't valid JSON is repaired locally before prism asks the model to fix it.
 - **What it repairs:** prose before or after the array, a `{"findings": [...]}` wrapper with text around it, trailing commas, and an answer that ends inside its last element.
@@ -602,7 +610,7 @@ prism eval --dry-run --models openrouter:amazon/ergo-1.0   # how many reviews, w
   - resource leaks and ignored errors;
   - off-by-ones, unit and overflow mistakes, and async bugs.
 
-  `--list-cases` lists the cases and `--cases` picks some. Each case is committed to a scratch repository and reviewed as `prism review commit HEAD` would review it. The cache, baseline, rules, fallback and severity floor are off, so the model alone is measured.
+  `--list-cases` lists the cases and `--cases` picks some. Each case is committed to a scratch repository and reviewed as `prism review commit HEAD` would review it. The cache, baseline, rules, fallback and severity floor are off, so the model alone is measured. The scratch repositories ignore your git config and inherited `GIT_*` variables.
 - **Tiers:** easy cases are small changes with well-known bugs. Hard cases need more:
   - subtle language semantics;
   - connecting two files;
@@ -610,7 +618,7 @@ prism eval --dry-run --models openrouter:amazon/ergo-1.0   # how many reviews, w
   - finding one bug in a large, mostly correct diff.
 
   `--tier easy|hard` runs one tier, and the report scores each tier.
-- **Scoring:** a bug is caught when a finding near its line names it. Precision is the share of a model's findings on buggy cases that caught a seeded bug, so a model that flags everything ranks below one that flags what matters. The correct changes are controls, and a medium or high finding on one is a false positive.
+- **Scoring:** a bug is caught when a finding near its line names it. Precision is the share of a model's findings on buggy cases that caught a seeded bug, so a model that flags everything ranks below one that flags what matters. Each finding counts toward at most one bug and each bug toward at most one finding, so precision never exceeds 100%. An incomplete review counts toward bugs caught and precision alike. The correct changes are controls, and a medium or high finding on one is a false positive.
 - **Report:** text by default, or `--format json|markdown` and `--out`. It has a table ranked by F1, which combines bugs caught (recall) with precision, so a model can't top it by flagging everything. Bugs caught, precision, false positives, time and cost each have their own column. Under the table are picks (the best overall, the one that caught the most bugs if that's another model, and the fastest and cheapest within 0.10 F1 of the best), the bugs each model missed, and any failed reviews. Progress goes to stderr.
 - **Cost:** what OpenRouter reports, `prices` or built-in prices, and for Wafer its catalog's prices. A model whose cost isn't known shows "—".
 - **Runs:** models vary from run to run, so `--runs 2` or more gives steadier numbers. With few runs, a difference of one bug is noise.
