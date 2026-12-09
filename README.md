@@ -641,11 +641,15 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 | `openai/gpt-6-luna-pro` | 0.84 | 98% | 74% | 50/50 | 28/30 | 3 | 0/68 | 38s | $0.0034 |
 | `google/gemini-3.8-flash` | 0.83 | 98% | 72% | 49/50 | 29/30 | 6 | 0/68 | 38s | $0.0406 |
 | `reflection/beam-1.0-501b-a23b` | 0.81 | 92% | 72% | 50/50 | 24/30 | 4 | 4/68 | 19s | ≥$0.0097 |
+| `anthropic/claude-opus-5.5` | 0.70 | 86% | 59% | 47/50 | 22/30 | 0 | 8/68 | 16s | ≥$0.0374 |
+| `anthropic/claude-fable-5.2` | 0.66 | 100% | 50% | 50/50 | 30/30 | 4 | 0/68 | 31s | $0.1975 |
 | `nvidia/nemotron-3.5-super-vl` | 0.66 | 82% | 55% | 44/50 | 22/30 | 4 | 0/68 | 39s | $0.0067 |
+| `google/gemini-4-neon` | 0.63 | 99% | 46% | 50/50 | 29/30 | 0 | 0/68 | 83s | $0.2121 |
 | `openai/gpt-6.1-terra` | 0.62 | 100% | 45% | 50/50 | 30/30 | 12 | 0/68 | 22s | $0.0082 |
 | `anthropic/claude-haiku-5.5` | 0.58 | 88% | 44% | 45/50 | 25/30 | 8 | 0/68 | 12s | $0.0019 |
 | `deepseek/deepseek-v4-pro` | 0.58 | 76% | 47% | 44/50 | 17/30 | 6 | 0/68 | 114s | $0.0120 |
 | `nvidia/nemotron-3.5-lightning` | 0.54 | 56% | 51% | 32/50 | 13/30 | 7 | 0/68 | 32s | $0.0041 |
+| `openai/gpt-6.2-sol` | 0.49 | 99% | 32% | 50/50 | 29/30 | 15 | 0/68 | 22s | $0.0180 |
 | `z-ai/glm-5.4` | 0.48 | 98% | 32% | 50/50 | 28/30 | 3 | 0/68 | 47s | $0.0607 |
 | `nvidia/nemotron-3-super-120b-a12b` | 0.48 | 45% | 51% | 29/50 | 7/30 | 1 | 23/68 | 113s | ≥$0.0057 |
 | `qwen/qwen4-max` | 0.47 | 100% | 31% | 50/50 | 30/30 | 8 | 0/68 | 76s | $0.0301 |
@@ -659,7 +663,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 - **Bugs caught, Easy, Hard:** seeded bugs found. A failed review counts its bugs as missed.
 - **Precision:** the share of findings on buggy changes that caught a seeded bug.
 - **False positives:** medium and high findings across the 6 reviews of correct changes.
-- **Failed reviews:** reviews that errored or timed out (10-minute limit).
+- **Failed reviews:** reviews that errored (including rate limits) or timed out (10-minute limit).
 - **Median time:** per completed review.
 - **Cost per review:** what OpenRouter reported, divided by all 68 reviews. "≥" marks a model with failed reviews whose cost wasn't reported.
 
