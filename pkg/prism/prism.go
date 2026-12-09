@@ -176,7 +176,7 @@ func KnownModels() []ModelInfo {
 		{Provider: "gemini", Models: []string{"gemini-3-flash-preview", "gemini-3-pro-preview", "gemini-2.5-flash", "gemini-2.5-pro"}},
 		{Provider: "ollama", Models: []string{"llama3.3", "llama3.2", "llama3.1", "codellama", "qwen2.5-coder", "deepseek-coder-v2"}},
 		{Provider: "wafer", Models: []string{"GLM-5.3", "GLM-5.3-Flash", "DeepSeek-V4.1-Flash", "DeepSeek-V4-Pro", "Kimi-K3"}},
-		{Provider: "openrouter", Models: []string{"amazon/ergo-1.0", "anthropic/claude-sonnet-5.5", "openai/gpt-6.1-sol", "google/gemini-3.5-flash", "z-ai/glm-5.3", "moonshotai/kimi-k3", "deepseek/deepseek-v3.2"}},
+		{Provider: "openrouter", Models: []string{"openai/gpt-6.1-terra", "openai/gpt-6-luna-pro", "google/gemini-3.8-flash", "reflection/beam-1.0-501b-a23b", "nvidia/nemotron-3.5-super-vl", "openai/gpt-6.1-sol", "anthropic/claude-opus-5.5"}},
 	}
 }
 

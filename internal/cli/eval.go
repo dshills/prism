@@ -38,7 +38,7 @@ positives, time and cost.
 
 Models are provider:model, optionally @effort:
 
-  prism eval --models wafer:GLM-5.3@low,openrouter:amazon/ergo-1.0,anthropic:claude-sonnet-5-5
+  prism eval --models openrouter:openai/gpt-6-luna-pro,openrouter:openai/gpt-6.1-terra,wafer:GLM-5.3@low
 
 Cases are tiered: easy ones are small changes with well-known bugs, hard
 ones need subtle semantics, a bug that spans files, or finding one bug in a

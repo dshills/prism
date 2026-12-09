@@ -77,13 +77,13 @@ var knownModels = []modelInfo{
 		// https://openrouter.ai/api/v1/models lists them.
 		Provider: "openrouter",
 		Models: []string{
-			"amazon/ergo-1.0",
-			"anthropic/claude-sonnet-5.5",
+			"openai/gpt-6.1-terra",
+			"openai/gpt-6-luna-pro",
+			"google/gemini-3.8-flash",
+			"reflection/beam-1.0-501b-a23b",
+			"nvidia/nemotron-3.5-super-vl",
 			"openai/gpt-6.1-sol",
-			"google/gemini-3.5-flash",
-			"z-ai/glm-5.3",
-			"moonshotai/kimi-k3",
-			"deepseek/deepseek-v3.2",
+			"anthropic/claude-opus-5.5",
 		},
 	},
 }

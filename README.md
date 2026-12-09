@@ -481,7 +481,7 @@ prism review staged --rules rules.json
 | Gemini | `GEMINI_API_KEY` | gemini-3-flash-preview, gemini-3-pro-preview, gemini-2.5-flash, gemini-2.5-pro |
 | Ollama | — | llama3.3, llama3.2, llama3.1, codellama, qwen2.5-coder, deepseek-coder-v2 |
 | Wafer | `WAFER_API_KEY` | GLM-5.3, GLM-5.3-Flash, DeepSeek-V4.1-Flash, DeepSeek-V4-Pro, Kimi-K3, and the rest of Wafer's catalog |
-| OpenRouter | `OPENROUTER_API_KEY` | amazon/ergo-1.0, anthropic/claude-sonnet-5.5, openai/gpt-6.1-sol, google/gemini-3.5-flash, z-ai/glm-5.3, moonshotai/kimi-k3, and the rest of OpenRouter's catalog |
+| OpenRouter | `OPENROUTER_API_KEY` | openai/gpt-6.1-terra, openai/gpt-6-luna-pro, google/gemini-3.8-flash, reflection/beam-1.0-501b-a23b, nvidia/nemotron-3.5-super-vl, openai/gpt-6.1-sol, anthropic/claude-opus-5.5, and the rest of OpenRouter's catalog |
 
 ### Structured Output
 
@@ -581,8 +581,8 @@ prism review staged --provider wafer --model DeepSeek-V4.1-Flash --reasoning-eff
 
 ```bash
 export OPENROUTER_API_KEY="your-key-here"
-prism review staged --provider openrouter --model amazon/ergo-1.0
-prism review staged --provider openrouter --model anthropic/claude-sonnet-5.5 --reasoning-effort high
+prism review staged --provider openrouter --model openai/gpt-6.1-terra
+prism review staged --provider openrouter --model google/gemini-3.8-flash --reasoning-effort high
 ```
 
 - **Models:** use any id from OpenRouter's catalog, in its `vendor/model` form (`curl https://openrouter.ai/api/v1/models` lists them).
@@ -598,9 +598,9 @@ prism review staged --provider openrouter --model anthropic/claude-sonnet-5.5 --
 `prism eval` reviews a built-in corpus with each model and ranks them. The corpus has 31 changes holding 40 seeded bugs, in Go, Python and TypeScript, plus 3 correct changes. 25 of the bugs are easy and 15 are hard:
 
 ```bash
-prism eval --models wafer:GLM-5.3@low,openrouter:amazon/ergo-1.0,anthropic:claude-sonnet-5-5
+prism eval --models openrouter:openai/gpt-6-luna-pro,openrouter:openai/gpt-6.1-terra,wafer:GLM-5.3@low
 prism eval --models wafer:GLM-5.3,wafer:DeepSeek-V4.1-Flash --efforts none,low,high --runs 2
-prism eval --dry-run --models openrouter:amazon/ergo-1.0   # how many reviews, without any calls
+prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many reviews, without any calls
 ```
 
 - **Models:** `provider:model`, optionally `@effort`. `--efforts` tries each model given without an `@effort` at each listed level (`default` is the model's own). With no `--models`, your configured provider, model and effort are evaluated.
@@ -624,6 +624,37 @@ prism eval --dry-run --models openrouter:amazon/ergo-1.0   # how many reviews, w
 - **Runs:** models vary from run to run, so `--runs 2` or more gives steadier numbers. With few runs, a difference of one bug is noise.
 - **Limits:** `--parallel` reviews run at once (default 4), within each provider's rate limits. `--timeout` (default 15m) fails a review that takes longer, so one stalled model can't hold up the rest. A model whose API key is refused (an invalid key, or one out of credit or past its spending limit) is stopped once its key is refused in two cases with no review succeeding in between, since a refusal can be for one case's input: its reviews in flight are cancelled (though they may already have been sent, and refused too), the rest are reported as not run, and other models carry on. A key-wide limit costs each model on that provider a couple of refused requests rather than a whole run. Every review is a billed call.
 - **Exit codes:** 0 when every review completed, 5 when some failed, 4 when all did.
+
+### Results
+
+`prism eval` runs from 2026-12-03 to 2026-12-09. Every model was reached through OpenRouter at its default reasoning effort and reviewed the full corpus twice: 68 reviews and 80 seeded bugs each (50 easy, 30 hard). Rows are sorted by F1.
+
+| Model | F1 | Bugs caught | Precision | Easy | Hard | False positives | Failed reviews | Median time | Cost per review |
+|---|---|---|---|---|---|---|---|---|---|
+| `openai/gpt-6-luna-pro` | 0.84 | 98% | 74% | 50/50 | 28/30 | 3 | 0/68 | 38s | $0.0034 |
+| `google/gemini-3.8-flash` | 0.83 | 98% | 72% | 49/50 | 29/30 | 6 | 0/68 | 38s | $0.0406 |
+| `reflection/beam-1.0-501b-a23b` | 0.81 | 92% | 72% | 50/50 | 24/30 | 4 | 4/68 | 19s | ≥$0.0097 |
+| `nvidia/nemotron-3.5-super-vl` | 0.66 | 82% | 55% | 44/50 | 22/30 | 4 | 0/68 | 39s | $0.0067 |
+| `openai/gpt-6.1-terra` | 0.62 | 100% | 45% | 50/50 | 30/30 | 12 | 0/68 | 22s | $0.0082 |
+| `anthropic/claude-haiku-5.5` | 0.58 | 88% | 44% | 45/50 | 25/30 | 8 | 0/68 | 12s | $0.0019 |
+| `deepseek/deepseek-v4-pro` | 0.58 | 76% | 47% | 44/50 | 17/30 | 6 | 0/68 | 114s | $0.0120 |
+| `nvidia/nemotron-3.5-lightning` | 0.54 | 56% | 51% | 32/50 | 13/30 | 7 | 0/68 | 32s | $0.0041 |
+| `z-ai/glm-5.4` | 0.48 | 98% | 32% | 50/50 | 28/30 | 3 | 0/68 | 47s | $0.0607 |
+| `nvidia/nemotron-3-super-120b-a12b` | 0.48 | 45% | 51% | 29/50 | 7/30 | 1 | 23/68 | 113s | ≥$0.0057 |
+| `qwen/qwen4-max` | 0.47 | 100% | 31% | 50/50 | 30/30 | 8 | 0/68 | 76s | $0.0301 |
+| `nvidia/nemotron-3-nano-30b-a3b` | 0.44 | 42% | 45% | 28/50 | 6/30 | 3 | 0/68 | 44s | $0.0025 |
+| `deepseek/deepseek-v4.1-flash-1017` | 0.43 | 95% | 28% | 50/50 | 26/30 | 9 | 3/68 | 33s | ≥$0.0047 |
+| `amazon/ergo-1.0` | 0.40 | 85% | 26% | 47/50 | 21/30 | 5 | 7/68 | 34s | ≥$0.0545 |
+| `xiaomi/mimo-v2.6-pro` | 0.40 | 94% | 25% | 49/50 | 26/30 | 7 | 3/68 | 77s | ≥$0.0087 |
+| `nvidia/nemotron-3-ultra-550b-a55b` | 0.36 | 88% | 22% | 48/50 | 22/30 | 13 | 0/68 | 19s | $0.0150 |
+| `minimax/minimax-m3.1-flash` | 0.33 | 84% | 21% | 47/50 | 20/30 | 17 | 0/68 | 9s | $0.0039 |
+
+- **Bugs caught, Easy, Hard:** seeded bugs found. A failed review counts its bugs as missed.
+- **Precision:** the share of findings on buggy changes that caught a seeded bug.
+- **False positives:** medium and high findings across the 6 reviews of correct changes.
+- **Failed reviews:** reviews that errored or timed out (10-minute limit).
+- **Median time:** per completed review.
+- **Cost per review:** what OpenRouter reported, divided by all 68 reviews. "≥" marks a model with failed reviews whose cost wasn't reported.
 
 ## Privacy & Security
 
