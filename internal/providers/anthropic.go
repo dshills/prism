@@ -91,7 +91,10 @@ func (a *Anthropic) review(ctx context.Context, req ReviewRequest, structured, w
 		return ReviewResponse{}, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	var resp ReviewResponse
+	var (
+		resp ReviewResponse
+		cost spent
+	)
 	err = retryWithBackoff(ctx, 3, func() error {
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", anthropicAPIURL, bytes.NewReader(payload))
 		if err != nil {
@@ -103,12 +106,16 @@ func (a *Anthropic) review(ctx context.Context, req ReviewRequest, structured, w
 
 		httpResp, err := a.client.Do(httpReq)
 		if err != nil {
+			cost.lost(err)
 			return fmt.Errorf("sending request: %w", err)
 		}
 		defer func() { _ = httpResp.Body.Close() }()
 
 		respBody, err := io.ReadAll(httpResp.Body)
 		if err != nil {
+			if httpResp.StatusCode == http.StatusOK {
+				cost.unread() // answered, and billed, before the connection dropped
+			}
 			return fmt.Errorf("reading response: %w", err)
 		}
 
@@ -127,11 +134,13 @@ func (a *Anthropic) review(ctx context.Context, req ReviewRequest, structured, w
 
 		var result anthropicResponse
 		if err := json.Unmarshal(respBody, &result); err != nil {
-			return fmt.Errorf("parsing response: %w", err)
+			cost.unread()
+			return &brokenResponse{msg: "parsing response", err: err}
 		}
 
 		// Recorded before any check, so a cut-off answer reports its tokens.
 		resp = ReviewResponse{Provider: a.Name(), Model: a.model, Usage: result.Usage.usage()}
+		cost.answered(resp.Usage)
 		if result.StopReason == "max_tokens" {
 			return &truncatedError{maxTokens: maxTokens}
 		}
@@ -142,14 +151,17 @@ func (a *Anthropic) review(ctx context.Context, req ReviewRequest, structured, w
 			}
 		}
 		if content == "" {
-			return fmt.Errorf("empty text content in API response")
+			if r := result.StopReason; r != "" && r != "end_turn" && r != "stop_sequence" {
+				return fmt.Errorf("empty text content in API response (stop reason %q)", r)
+			}
+			return &brokenResponse{msg: "empty text content in API response"}
 		}
 
 		resp.Content = content
 		resp.TokensUsed = resp.Usage.InputTokens + resp.Usage.OutputTokens
 		return nil
 	})
-
+	cost.into(&resp)
 	return resp, err
 }
 

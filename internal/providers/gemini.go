@@ -89,7 +89,10 @@ func (g *Gemini) review(ctx context.Context, req ReviewRequest, structured, with
 		return ReviewResponse{}, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	var resp ReviewResponse
+	var (
+		resp ReviewResponse
+		cost spent
+	)
 	err = retryWithBackoff(ctx, 3, func() error {
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
 		if err != nil {
@@ -100,12 +103,16 @@ func (g *Gemini) review(ctx context.Context, req ReviewRequest, structured, with
 
 		httpResp, err := g.client.Do(httpReq)
 		if err != nil {
+			cost.lost(err)
 			return fmt.Errorf("sending request: %w", err)
 		}
 		defer func() { _ = httpResp.Body.Close() }()
 
 		respBody, err := io.ReadAll(httpResp.Body)
 		if err != nil {
+			if httpResp.StatusCode == http.StatusOK {
+				cost.unread() // answered, and billed, before the connection dropped
+			}
 			return fmt.Errorf("reading response: %w", err)
 		}
 
@@ -124,16 +131,30 @@ func (g *Gemini) review(ctx context.Context, req ReviewRequest, structured, with
 
 		var result geminiResponse
 		if err := json.Unmarshal(respBody, &result); err != nil {
-			return fmt.Errorf("parsing response: %w", err)
+			cost.unread()
+			return &brokenResponse{msg: "parsing response", err: err}
 		}
 
 		// Recorded before any check, so a cut-off answer reports its tokens.
 		resp = ReviewResponse{Provider: g.Name(), Model: g.model, Usage: result.UsageMetadata.usage()}
+		cost.answered(resp.Usage)
 		if len(result.Candidates) > 0 && result.Candidates[0].FinishReason == "MAX_TOKENS" {
 			return &truncatedError{maxTokens: body.GenerationConfig.MaxOutputTokens}
 		}
-		if len(result.Candidates) == 0 || len(result.Candidates[0].Content.Parts) == 0 {
-			return fmt.Errorf("no content in response")
+		// A blocked prompt, and a stop other than STOP (SAFETY, RECITATION,
+		// ...), are answers Gemini withheld: asking again gets the same.
+		if len(result.Candidates) == 0 {
+			if r := result.PromptFeedback.BlockReason; r != "" {
+				return fmt.Errorf("no content in response (prompt blocked: %s)", r)
+			}
+			return &brokenResponse{msg: "no content in response"}
+		}
+		normal := result.Candidates[0].FinishReason == "" || result.Candidates[0].FinishReason == "STOP"
+		if len(result.Candidates[0].Content.Parts) == 0 {
+			if !normal {
+				return fmt.Errorf("no content in response (finish reason %q)", result.Candidates[0].FinishReason)
+			}
+			return &brokenResponse{msg: "no content in response"}
 		}
 
 		var content string
@@ -141,14 +162,17 @@ func (g *Gemini) review(ctx context.Context, req ReviewRequest, structured, with
 			content += part.Text
 		}
 		if content == "" {
-			return fmt.Errorf("empty text content in API response")
+			if !normal {
+				return fmt.Errorf("empty text content in API response (finish reason %q)", result.Candidates[0].FinishReason)
+			}
+			return &brokenResponse{msg: "empty text content in API response"}
 		}
 
 		resp.Content = content
 		resp.TokensUsed = result.UsageMetadata.TotalTokenCount
 		return nil
 	})
-
+	cost.into(&resp)
 	return resp, err
 }
 
@@ -185,6 +209,11 @@ type geminiThinkingConfig struct {
 type geminiResponse struct {
 	Candidates    []geminiCandidate `json:"candidates"`
 	UsageMetadata geminiUsage       `json:"usageMetadata"`
+	// PromptFeedback.BlockReason is set when Gemini blocked the prompt
+	// itself, and there are no candidates.
+	PromptFeedback struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
 }
 
 type geminiCandidate struct {

@@ -100,6 +100,8 @@ func isRetryable(err error) bool {
 		return true
 	case *serverError:
 		return true
+	case *brokenResponse:
+		return true
 	default:
 		return droppedConnection(err)
 	}
@@ -199,6 +201,69 @@ func retryWithBackoff(ctx context.Context, maxRetries int, fn func() error) erro
 		}
 	}
 	return lastErr
+}
+
+// brokenResponse is a success (200) whose answer can't be used: a body that
+// isn't the API's JSON, or no answer in it from a model that finished
+// normally. It is a glitch on the way back, like a dropped connection, and
+// asked again. An answer a content filter withheld is not one: asking again
+// would be withheld again.
+type brokenResponse struct {
+	msg string
+	err error
+}
+
+func (e *brokenResponse) Error() string {
+	if e.err != nil {
+		return e.msg + ": " + e.err.Error()
+	}
+	return e.msg
+}
+
+func (e *brokenResponse) Unwrap() error { return e.err }
+
+// spent sums what every attempt at one request cost, since an answer that
+// is asked again was billed too.
+type spent struct {
+	usage Usage
+	calls int
+}
+
+// answered records an attempt the model answered, with its usage.
+func (s *spent) answered(u Usage) {
+	s.usage.Add(u)
+	s.calls++
+}
+
+// unread records an attempt the model answered in a body that couldn't be
+// read: it was billed, for an amount not known.
+func (s *spent) unread() {
+	s.usage.CostMissing = true
+	s.calls++
+}
+
+// lost records an attempt that failed before any answer (dropped, timed
+// out, cancelled) with err. Unless its connection was never made, it may
+// have reached the model and been billed, or not, so its cost is not known;
+// it is not counted as a call.
+func (s *spent) lost(err error) {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return
+	}
+	s.usage.CostMissing = true
+}
+
+// into puts the sum in resp, once any attempt may have reached the model.
+func (s spent) into(resp *ReviewResponse) {
+	if s.calls == 0 && !s.usage.CostMissing {
+		return
+	}
+	resp.Usage = s.usage
+	if s.calls > 1 {
+		resp.Calls = s.calls
+		resp.TokensUsed = s.usage.InputTokens + s.usage.OutputTokens
+	}
 }
 
 // truncatedError is a response cut off at its output limit. Its content is

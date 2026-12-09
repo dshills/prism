@@ -93,7 +93,10 @@ func (o *Ollama) review(ctx context.Context, req ReviewRequest, structured, with
 		return ReviewResponse{}, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	var resp ReviewResponse
+	var (
+		resp ReviewResponse
+		cost spent
+	)
 	err = retryWithBackoff(ctx, 3, func() error {
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", o.baseURL, bytes.NewReader(payload))
 		if err != nil {
@@ -106,12 +109,16 @@ func (o *Ollama) review(ctx context.Context, req ReviewRequest, structured, with
 
 		httpResp, err := o.client.Do(httpReq)
 		if err != nil {
+			cost.lost(err)
 			return fmt.Errorf("sending request: %w", err)
 		}
 		defer func() { _ = httpResp.Body.Close() }()
 
 		respBody, err := io.ReadAll(httpResp.Body)
 		if err != nil {
+			if httpResp.StatusCode == http.StatusOK {
+				cost.unread() // answered, and billed, before the connection dropped
+			}
 			return fmt.Errorf("reading response: %w", err)
 		}
 
@@ -130,25 +137,33 @@ func (o *Ollama) review(ctx context.Context, req ReviewRequest, structured, with
 
 		var result openaiResponse
 		if err := json.Unmarshal(respBody, &result); err != nil {
-			return fmt.Errorf("parsing response: %w", err)
+			cost.unread()
+			return &brokenResponse{msg: "parsing response", err: err}
 		}
 
 		// Recorded before any check, so a cut-off answer reports its tokens.
 		resp = ReviewResponse{Provider: o.Name(), Model: o.model, Usage: result.Usage.usage()}
+		cost.answered(resp.Usage)
 		if len(result.Choices) == 0 {
-			return fmt.Errorf("no choices in response")
+			return &brokenResponse{msg: "no choices in response"}
 		}
 		if result.Choices[0].FinishReason == "length" {
 			return &truncatedError{maxTokens: maxTokens}
 		}
 		if result.Choices[0].Message.Content == "" {
-			return fmt.Errorf("empty text content in API response")
+			if r := result.Choices[0].Message.Refusal; r != "" {
+				return fmt.Errorf("model refused: %s", r)
+			}
+			if r := result.Choices[0].FinishReason; r != "" && r != "stop" {
+				return fmt.Errorf("empty text content in API response (finish reason %q)", r)
+			}
+			return &brokenResponse{msg: "empty text content in API response"}
 		}
 
 		resp.Content = result.Choices[0].Message.Content
 		resp.TokensUsed = result.Usage.TotalTokens
 		return nil
 	})
-
+	cost.into(&resp)
 	return resp, err
 }

@@ -527,7 +527,14 @@ An agent can't fix a provider outage, so with only one provider an expired key o
 { "fallback": "ollama:llama3.3" }
 ```
 
-Prism switches to it when the primary returns an auth error, runs out of retries on rate limits, server errors or dropped connections (a connection the server resets or closes mid-response; each provider retries these itself, as it does the others), can't be reached, or doesn't have the model. It also switches when the primary can't even be created, for example because its API key isn't set. It doesn't switch for a request the endpoint refused for its content (400, 413, 422), since the fallback would refuse it too, or for a cancelled run.
+Prism switches to it when the primary returns an auth error, runs out of retries, can't be reached, or doesn't have the model. It also switches when the primary can't even be created, for example because its API key isn't set. It doesn't switch for a request the endpoint refused for its content (400, 413, 422), since the fallback would refuse it too, or for a cancelled run.
+
+Each provider retries these itself, with backoff, before any switch:
+- rate limits and server errors (5xx);
+- dropped connections: a connection the server resets or closes mid-response;
+- broken responses: a success whose body isn't valid JSON, or holds no answer from a model that finished normally. A refusal, or an answer a content filter withheld, isn't retried, since asking again gets the same.
+
+A retried answer was billed too, so its tokens count toward the review's usage.
 
 Once switched, the rest of the review uses the fallback. Coverage records it (`coverage.fallback` in JSON, `fell back to …` in the text line), and findings carry the fallback's provider and model. The fallback's results aren't cached, so a later run never replays them as the primary's review. If the fallback fails too, the error names both failures; an auth failure still exits 3. Compare mode is unaffected, since each model there is named explicitly.
 

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -217,10 +218,162 @@ func TestRetry_DroppedConnection(t *testing.T) {
 	t.Cleanup(srv.Close)
 	o := &OpenAI{apiKey: "k", model: "gpt-4o", baseURL: srv.URL, client: srv.Client()}
 
-	if _, err := o.Review(context.Background(), ReviewRequest{UserPrompt: "x"}); err != nil {
+	resp, err := o.Review(context.Background(), ReviewRequest{UserPrompt: "x"})
+	if err != nil {
 		t.Fatalf("Review: %v", err)
 	}
 	if n := attempts.Load(); n != 2 || len(waits()) != 1 {
 		t.Errorf("attempts = %d, waits = %v; want 2 attempts and one wait", n, waits())
+	}
+	// The dropped answer was billed for an amount not known.
+	if !resp.Usage.CostMissing || resp.Calls != 2 {
+		t.Errorf("usage %+v, calls %d; want the dropped answer counted, its cost unknown", resp.Usage, resp.Calls)
+	}
+}
+
+// brokenBodies are each provider's empty answer from a model that finished
+// normally, its good answer, and an empty answer a content filter withheld.
+var brokenBodies = map[string][3]string{
+	"openai": {
+		`{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":10}}`,
+		`{"choices":[{"message":{"role":"assistant","content":"[]"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20}}`,
+		`{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":100,"completion_tokens":0}}`,
+	},
+	"anthropic": {
+		`{"content":[],"stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":10}}`,
+		`{"content":[{"type":"text","text":"[]"}],"stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":20}}`,
+		`{"content":[],"stop_reason":"refusal","usage":{"input_tokens":100,"output_tokens":0}}`,
+	},
+	"gemini": {
+		`{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10}}`,
+		`{"candidates":[{"content":{"parts":[{"text":"[]"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20}}`,
+		`{"candidates":[{"content":{"parts":[]},"finishReason":"SAFETY"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":0}}`,
+	},
+}
+
+// sequenceServer answers each request with the next of bodies (the last
+// one again once they run out), all with status 200.
+func sequenceServer(t *testing.T, bodies ...string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		i := int(n.Add(1)) - 1
+		_, _ = fmt.Fprint(w, bodies[min(i, len(bodies)-1)])
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &n
+}
+
+// An empty answer from a model that finished normally is asked again, and
+// both answers' usage counts.
+func TestRetry_EmptyAnswer(t *testing.T) {
+	for _, name := range providerNames {
+		b := brokenBodies[name]
+		if name == "ollama" {
+			b = brokenBodies["openai"]
+		}
+		t.Run(name, func(t *testing.T) {
+			srv, n := sequenceServer(t, b[0], b[1])
+			resp, err := newTestProvider(name, srv).Review(context.Background(), ReviewRequest{UserPrompt: "x", MaxTokens: 1000})
+			if err != nil {
+				t.Fatalf("Review: %v", err)
+			}
+			if n.Load() != 2 || resp.Content != "[]" {
+				t.Errorf("%d requests, content %q; want 2 and the second answer", n.Load(), resp.Content)
+			}
+			if resp.Calls != 2 || resp.Usage.InputTokens != 200 || resp.Usage.OutputTokens < 30 {
+				t.Errorf("calls %d, usage %+v; want both attempts counted", resp.Calls, resp.Usage)
+			}
+		})
+	}
+}
+
+// An answer a content filter withheld is not asked again.
+func TestRetry_WithheldAnswerNotRetried(t *testing.T) {
+	for _, name := range providerNames {
+		b := brokenBodies[name]
+		if name == "ollama" {
+			b = brokenBodies["openai"]
+		}
+		t.Run(name, func(t *testing.T) {
+			srv, n := sequenceServer(t, b[2], b[1])
+			_, err := newTestProvider(name, srv).Review(context.Background(), ReviewRequest{UserPrompt: "x", MaxTokens: 1000})
+			if err == nil || n.Load() != 1 {
+				t.Errorf("%d requests, err %v; want one request and its error", n.Load(), err)
+			}
+		})
+	}
+}
+
+// A body cut off mid-JSON is asked again; its usage is unknown, so the cost
+// is marked incomplete. A prompt Gemini blocked (no candidates) is not.
+func TestRetry_UnreadableBody(t *testing.T) {
+	srv, n := sequenceServer(t, `{"choices":[{"message"`, brokenBodies["openai"][1])
+	resp, err := newTestProvider("openai", srv).Review(context.Background(), ReviewRequest{UserPrompt: "x", MaxTokens: 1000})
+	if err != nil || n.Load() != 2 {
+		t.Fatalf("%d requests, err %v; want 2 and success", n.Load(), err)
+	}
+	if !resp.Usage.CostMissing || resp.Calls != 2 {
+		t.Errorf("usage %+v, calls %d; want the unread attempt's cost marked missing", resp.Usage, resp.Calls)
+	}
+
+	srv, n = sequenceServer(t, `{"promptFeedback":{"blockReason":"SAFETY"}}`, brokenBodies["gemini"][1])
+	if _, err := newTestProvider("gemini", srv).Review(context.Background(), ReviewRequest{UserPrompt: "x", MaxTokens: 1000}); err == nil || n.Load() != 1 {
+		t.Errorf("blocked prompt: %d requests, err %v; want one request and its error", n.Load(), err)
+	}
+}
+
+// A refusal is the model's answer, not a broken one: it is not asked again.
+func TestRetry_RefusalNotRetried(t *testing.T) {
+	srv, n := sequenceServer(t, `{"choices":[{"message":{"role":"assistant","content":"","refusal":"I can't help with that."},"finish_reason":"stop"}]}`, brokenBodies["openai"][1])
+	_, err := newTestProvider("openai", srv).Review(context.Background(), ReviewRequest{UserPrompt: "x", MaxTokens: 1000})
+	if err == nil || !strings.Contains(err.Error(), "can't help") || n.Load() != 1 {
+		t.Errorf("%d requests, err %v; want one request and the refusal", n.Load(), err)
+	}
+}
+
+// A Gemini answer with no candidates that doesn't say the prompt was
+// blocked is broken, and asked again.
+func TestRetry_GeminiNoCandidates(t *testing.T) {
+	srv, n := sequenceServer(t, `{}`, brokenBodies["gemini"][1])
+	if _, err := newTestProvider("gemini", srv).Review(context.Background(), ReviewRequest{UserPrompt: "x", MaxTokens: 1000}); err != nil || n.Load() != 2 {
+		t.Errorf("%d requests, err %v; want 2 and success", n.Load(), err)
+	}
+}
+
+// One unread answer, however the request ends, leaves its cost unknown.
+func TestSpent_OneUnreadAnswer(t *testing.T) {
+	var s spent
+	s.unread()
+	var resp ReviewResponse
+	s.into(&resp)
+	if !resp.Usage.CostMissing || CallsOf(resp) != 1 {
+		t.Errorf("usage %+v, calls %d; want one call with its cost unknown", resp.Usage, CallsOf(resp))
+	}
+}
+
+// A request that fails before any answer may have been billed, unless its
+// connection was never made: its cost is unknown, but it is not a call. A retried answer's tokens are summed.
+func TestSpent_LostAndSummed(t *testing.T) {
+	var s spent
+	s.lost(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}) // never sent: cost known
+	if s.usage.CostMissing {
+		t.Error("a connection never made marked the cost unknown")
+	}
+	s.lost(context.DeadlineExceeded)
+	s.answered(Usage{InputTokens: 100, OutputTokens: 20, CostReported: true})
+	resp := ReviewResponse{Usage: Usage{InputTokens: 100, OutputTokens: 20, CostReported: true}, TokensUsed: 120}
+	s.into(&resp)
+	if !resp.Usage.CostMissing || CallsOf(resp) != 1 || resp.Usage.CostComplete() {
+		t.Errorf("usage %+v, calls %d; want one call, cost incomplete", resp.Usage, CallsOf(resp))
+	}
+
+	s = spent{}
+	s.answered(Usage{InputTokens: 100, OutputTokens: 10})
+	s.answered(Usage{InputTokens: 100, OutputTokens: 20})
+	resp = ReviewResponse{Usage: Usage{InputTokens: 100, OutputTokens: 20}, TokensUsed: 120}
+	s.into(&resp)
+	if resp.TokensUsed != 230 || resp.Calls != 2 {
+		t.Errorf("tokens %d, calls %d; want 230 and 2", resp.TokensUsed, resp.Calls)
 	}
 }
