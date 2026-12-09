@@ -2,11 +2,17 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -155,5 +161,66 @@ func TestIsAuthError_Wrapped(t *testing.T) {
 	}
 	if IsAuthError(fmt.Errorf("x: %w", &rateLimitError{})) {
 		t.Error("a wrapped rate limit is not an auth error")
+	}
+}
+
+func TestDroppedConnection(t *testing.T) {
+	timeout := &net.OpError{Op: "read", Net: "tcp", Err: &timeoutErr{}}
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"reset", fmt.Errorf("reading response: %w", &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), true},
+		{"broken pipe", fmt.Errorf("sending request: %w", syscall.EPIPE), true},
+		{"closed early", fmt.Errorf("reading response: %w", io.ErrUnexpectedEOF), true},
+		{"closed before answering", fmt.Errorf("sending request: %w", &url.Error{Op: "Post", URL: "u", Err: io.EOF}), true},
+		{"GOAWAY", errors.New("reading response: http2: server sent GOAWAY and closed the connection"), true},
+		{"connection lost", errors.New("sending request: http2: client connection lost"), true},
+		{"refused", fmt.Errorf("sending request: %w", &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}), false},
+		{"timeout", fmt.Errorf("reading response: %w", timeout), false},
+		{"deadline", fmt.Errorf("reading response: %w", context.DeadlineExceeded), false},
+		{"cancelled", fmt.Errorf("sending request: %w", context.Canceled), false},
+		{"other", errors.New("parsing response: bad JSON"), false},
+		{"nil", nil, false},
+	} {
+		if got := droppedConnection(c.err); got != c.want {
+			t.Errorf("%s: droppedConnection(%v) = %v, want %v", c.name, c.err, got, c.want)
+		}
+	}
+}
+
+type timeoutErr struct{}
+
+func (*timeoutErr) Error() string   { return "i/o timeout" }
+func (*timeoutErr) Timeout() bool   { return true }
+func (*timeoutErr) Temporary() bool { return true }
+
+// A connection the server drops mid-response is asked again on a new one.
+func TestRetry_DroppedConnection(t *testing.T) {
+	waits := recordSleeps(t)
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			// Half a response, then the connection is gone.
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"choices\""))
+			_ = conn.Close()
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"[]"}}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	o := &OpenAI{apiKey: "k", model: "gpt-4o", baseURL: srv.URL, client: srv.Client()}
+
+	if _, err := o.Review(context.Background(), ReviewRequest{UserPrompt: "x"}); err != nil {
+		t.Fatalf("Review: %v", err)
+	}
+	if n := attempts.Load(); n != 2 || len(waits()) != 1 {
+		t.Errorf("attempts = %d, waits = %v; want 2 attempts and one wait", n, waits())
 	}
 }

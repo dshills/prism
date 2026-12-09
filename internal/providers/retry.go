@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -98,8 +101,33 @@ func isRetryable(err error) bool {
 	case *serverError:
 		return true
 	default:
+		return droppedConnection(err)
+	}
+}
+
+// droppedConnection reports whether err is a connection that dropped
+// mid-request: reset or closed by the server, or an HTTP/2 connection it
+// sent away. One such drop fails every request on the connection at once,
+// and asking again on a new one usually works. The request may already have
+// reached the model, and been billed, but its answer is lost either way.
+// Timeouts and cancellations are not drops: the review already waited as
+// long as it would, and asking again would only wait as long again. Nor is a
+// connection that was never made (a local server that isn't running).
+func droppedConnection(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	// net/http's bundled HTTP/2 errors are unexported; their text is stable.
+	msg := err.Error()
+	return strings.Contains(msg, "http2: server sent GOAWAY") || strings.Contains(msg, "http2: client connection lost")
 }
 
 // retryDelay is how long to wait before retry number attempt+1 after err. A
@@ -154,7 +182,8 @@ func retryWithBackoff(ctx context.Context, maxRetries int, fn func() error) erro
 			return lastErr
 		}
 
-		// Only retry retryable errors (rate limit, server errors)
+		// Only retry retryable errors (rate limit, server errors, dropped
+		// connections)
 		if !isRetryable(lastErr) {
 			return lastErr
 		}
