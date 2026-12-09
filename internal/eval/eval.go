@@ -3,6 +3,7 @@ package eval
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -271,10 +272,12 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		c    Case
 		run  int
 	}
+	// Each model reviews every case once before it repeats one, so a
+	// refused key reaches a second case (and stops) early.
 	var jobs []job
 	for _, s := range opts.Specs {
-		for _, c := range cases {
-			for r := 1; r <= runs; r++ {
+		for r := 1; r <= runs; r++ {
+			for _, c := range cases {
 				jobs = append(jobs, job{s, c, r})
 			}
 		}
@@ -287,11 +290,40 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			throttles[s.Provider] = review.NewThrottle(reviewConfig(opts.Config, s, tmp))
 		}
 	}
+	// A model whose key is refused (an invalid key, or one out of credit
+	// or past its spending limit) is refused every later review too.
+	// Refusals in two cases with no review succeeding in between stop it:
+	// its reviews in flight are cancelled and the rest are not sent. One
+	// case isn't enough, since the same status can refuse one request
+	// (OpenRouter's 403 for input flagged by moderation), and in every run. Only that model stops, since on a router a refusal can
+	// be for one model (one the credit left can't cover, or the key may not
+	// use); a key-wide limit costs each other model two refused requests.
+	specCtx := map[Spec]context.Context{}
+	stopSpec := map[Spec]context.CancelFunc{}
+	for _, s := range opts.Specs {
+		sctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		specCtx[s], stopSpec[s] = sctx, cancel
+	}
+	evaluateJob := func(pctx context.Context, j job) (Result, error) {
+		cfg := reviewConfig(opts.Config, j.spec, tmp)
+		// The review's own git calls get the cases' clean environment
+		// too; each names its directory itself.
+		rctx := review.WithThrottle(gitctx.WithRepo(pctx, "", gitEnv()), throttles[j.spec.Provider])
+		if opts.Timeout > 0 {
+			var cancel context.CancelFunc
+			rctx, cancel = context.WithTimeout(rctx, opts.Timeout)
+			defer cancel()
+		}
+		return evaluate(rctx, reviewFn, cfg, j.spec, j.c, j.run, diffs[j.c.ID])
+	}
 	results := make([]Result, len(jobs))
 	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		done int
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		done    int
+		stopped = map[Spec]string{}          // why each stopped model was stopped
+		refused = map[Spec]map[string]bool{} // cases each model's key was refused in since its last success
 	)
 	sem := make(chan struct{}, parallel)
 	for i, j := range jobs {
@@ -300,18 +332,37 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			cfg := reviewConfig(opts.Config, j.spec, tmp)
-			// The review's own git calls get the cases' clean environment
-			// too; each names its directory itself.
-			rctx := review.WithThrottle(gitctx.WithRepo(ctx, "", gitEnv()), throttles[j.spec.Provider])
-			if opts.Timeout > 0 {
-				var cancel context.CancelFunc
-				rctx, cancel = context.WithTimeout(rctx, opts.Timeout)
-				defer cancel()
+			mu.Lock()
+			why := stopped[j.spec]
+			mu.Unlock()
+			var (
+				r   Result
+				err error
+			)
+			if why != "" {
+				r = notRun(j.spec, j.c, j.run, "not run: "+why)
+			} else {
+				r, err = evaluateJob(specCtx[j.spec], j)
 			}
-			r := evaluate(rctx, reviewFn, cfg, j.spec, j.c, j.run, diffs[j.c.ID])
 			mu.Lock()
 			defer mu.Unlock()
+			switch {
+			case err == nil:
+				delete(refused, j.spec)
+			case providers.IsAuthError(err):
+				if refused[j.spec] == nil {
+					refused[j.spec] = map[string]bool{}
+				}
+				refused[j.spec][j.c.ID] = true
+				if len(refused[j.spec]) == stopAfterRefusals {
+					stopped[j.spec] = fmt.Sprintf("%s refused the API key earlier in this run", j.spec)
+					stopSpec[j.spec]()
+				}
+			case errors.Is(err, context.Canceled) && stopped[j.spec] != "" && ctx.Err() == nil:
+				// Cancelled in flight when the model was stopped; its
+				// request may already have been sent.
+				r.Error = "cancelled: " + stopped[j.spec]
+			}
 			results[i] = r
 			done++
 			if opts.Progress != nil {
@@ -330,6 +381,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}, nil
 }
 
+// stopAfterRefusals is in how many cases a model's key must be refused to
+// stop its reviews.
+const stopAfterRefusals = 2
+
 // reviewConfig is base set up to review as spec, and nothing else: no
 // cache (every review is a real call), no baseline, rules, fallback,
 // compare or second opinion, and no severity floor, so the model alone is
@@ -346,18 +401,16 @@ func reviewConfig(base config.Config, spec Spec, tmp string) config.Config {
 }
 
 func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error),
-	cfg config.Config, spec Spec, c Case, run int, diff gitctx.DiffResult) Result {
-	r := Result{Spec: spec, Case: c.ID, Tier: c.TierName(), Run: run, Caught: []string{}, CaughtBlocking: []string{}, Missed: []string{}, Findings: []review.Finding{}}
+	cfg config.Config, spec Spec, c Case, run int, diff gitctx.DiffResult) (r Result, err error) {
 	start := time.Now()
 	report, err := reviewFn(ctx, diff, cfg)
-	r.WallMs = time.Since(start).Milliseconds()
 	if err != nil {
-		r.Error = err.Error()
-		for _, b := range c.Bugs {
-			r.Missed = append(r.Missed, b.ID)
-		}
-		return r
+		r = notRun(spec, c, run, err.Error())
+		r.WallMs = time.Since(start).Milliseconds()
+		return r, err
 	}
+	r = Result{Spec: spec, Case: c.ID, Tier: c.TierName(), Run: run, Caught: []string{}, CaughtBlocking: []string{}, Missed: []string{}, Findings: []review.Finding{}}
+	r.WallMs = time.Since(start).Milliseconds()
 	known, cost := true, 0.0
 	for _, t := range report.Coverage.Tokens {
 		r.Add(t.Usage)
@@ -391,6 +444,16 @@ func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffRes
 	r.Extra = len(m.Extra)
 	r.Hits = m.Hits
 	r.FalsePositives = m.FalsePositives(c)
+	return r, nil
+}
+
+// notRun is the result of a review that failed with why before it reviewed
+// anything (or was never sent): every bug in c counts as missed.
+func notRun(spec Spec, c Case, run int, why string) Result {
+	r := Result{Spec: spec, Case: c.ID, Tier: c.TierName(), Run: run, Caught: []string{}, CaughtBlocking: []string{}, Missed: []string{}, Findings: []review.Finding{}, Error: why}
+	for _, b := range c.Bugs {
+		r.Missed = append(r.Missed, b.ID)
+	}
 	return r
 }
 

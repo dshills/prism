@@ -6,9 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/gitctx"
@@ -252,7 +257,7 @@ func TestEvaluate_OneFindingTwoBugs(t *testing.T) {
 	fake := func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error) {
 		return &review.Report{Findings: []review.Finding{both}, Coverage: review.Coverage{Complete: true}}, nil
 	}
-	r := evaluate(context.Background(), fake, config.Default(), Spec{"p", "m", ""}, c, 1, gitctx.DiffResult{})
+	r, _ := evaluate(context.Background(), fake, config.Default(), Spec{"p", "m", ""}, c, 1, gitctx.DiffResult{})
 	if len(r.Caught) != 2 || r.Hits != 1 {
 		t.Errorf("caught %v with %d hit(s); want both bugs from one hit", r.Caught, r.Hits)
 	}
@@ -283,5 +288,145 @@ func TestRun_DuplicateSpecs(t *testing.T) {
 	}
 	if len(rep.Results) != 1 || len(rep.Summaries) != 1 || rep.Summaries[0].Reviews != 1 {
 		t.Errorf("%d results, %d summaries; want one of each", len(rep.Results), len(rep.Summaries))
+	}
+}
+
+// A model whose key is refused in two cases, here past its spending limit,
+// is sent nothing more in the run; other models carry on, and those on the
+// same provider learn of the refusal for themselves.
+func TestRun_StopsModelWhoseKeyIsRefused(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"Key limit exceeded (total limit)","code":403}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OPENAI_API_KEY", "past-its-limit")
+	t.Setenv("PRISM_OPENAI_BASE_URL", srv.URL)
+	other := Spec{"p", "m", ""}
+	fake := func(ctx context.Context, d gitctx.DiffResult, cfg config.Config) (*review.Report, error) {
+		if cfg.Provider == "openai" {
+			return review.Run(ctx, d, cfg)
+		}
+		return &review.Report{Coverage: review.Coverage{Complete: true}}, nil
+	}
+	specs := []Spec{{"openai", "gpt-a", ""}, {"openai", "gpt-b", ""}, other}
+	rep, err := Run(context.Background(), Options{Specs: specs, Cases: []string{"prober", "retry-body", "transfer-locks"}, Runs: 2, Parallel: 1, Config: config.Default(), review: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each model is refused in the first two cases, which stops it.
+	if n := requests.Load(); n != 4 {
+		t.Errorf("%d requests; want 4, two for each model on the refusing provider", n)
+	}
+	refused, notRun := 0, 0
+	for _, r := range rep.Results {
+		switch {
+		case r.Spec == other:
+			if r.Error != "" {
+				t.Errorf("%s %s: %s; another model's refusal stopped it", r.Spec, r.Case, r.Error)
+			}
+		case strings.Contains(r.Error, "Key limit exceeded"):
+			refused++
+		case strings.HasPrefix(r.Error, "not run: "+r.String()+" refused the API key"):
+			notRun++
+		default:
+			t.Errorf("%s %s: error %q", r.Spec, r.Case, r.Error)
+		}
+		if r.Spec != other && len(r.Missed) == 0 {
+			t.Errorf("%s %s: no bugs missed in a review that was not run", r.Spec, r.Case)
+		}
+	}
+	if refused != 4 || notRun != 8 {
+		t.Errorf("%d refused, %d not run; want 4 and 8", refused, notRun)
+	}
+}
+
+// Refusals in a single case, in every run, do not stop a model: they may be
+// for that case's input. Nor do refusals in two cases with a success between
+// them.
+func TestRun_OneRefusalDoesNotStop(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"input was flagged"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OPENAI_API_KEY", "valid")
+	t.Setenv("PRISM_OPENAI_BASE_URL", srv.URL)
+	// Cases run in corpus order: retry-body, transfer-locks, prober. The
+	// first and last are flagged.
+	fake := func(ctx context.Context, d gitctx.DiffResult, cfg config.Config) (*review.Report, error) {
+		if strings.Contains(d.Files[0], "client") || strings.Contains(d.Files[0], "prober") {
+			return review.Run(ctx, d, cfg)
+		}
+		return &review.Report{Coverage: review.Coverage{Complete: true}}, nil
+	}
+	for _, tc := range []struct {
+		name     string
+		cases    []string
+		runs     int
+		requests int32 // refused, all of them
+	}{
+		{"one case in every run", []string{"retry-body"}, 3, 3},
+		{"a success between", []string{"retry-body", "transfer-locks", "prober"}, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests.Store(0)
+			rep, err := Run(context.Background(), Options{Specs: []Spec{{"openai", "m", ""}}, Cases: tc.cases, Runs: tc.runs, Parallel: 1, Config: config.Default(), review: fake})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rep.Results {
+				if strings.HasPrefix(r.Error, "not run") || strings.HasPrefix(r.Error, "cancelled") {
+					t.Errorf("%s run %d: %s; flagged input stopped the model", r.Case, r.Run, r.Error)
+				}
+			}
+			if n := requests.Load(); n != tc.requests {
+				t.Errorf("%d requests; want %d", n, tc.requests)
+			}
+		})
+	}
+}
+
+// When a model is stopped, a review of it in flight that is cancelled says
+// so, while one that failed for its own reason keeps its error.
+func TestRun_StopKeepsInFlightErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"Key limit exceeded"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OPENAI_API_KEY", "limited")
+	t.Setenv("PRISM_OPENAI_BASE_URL", srv.URL)
+	var waiting sync.WaitGroup
+	waiting.Add(2)
+	fake := func(ctx context.Context, d gitctx.DiffResult, cfg config.Config) (*review.Report, error) {
+		if strings.Contains(d.Files[0], "prober") || strings.Contains(d.Files[0], "client") {
+			waiting.Wait() // refuse only once the other two are in flight
+			return review.Run(ctx, d, cfg)
+		}
+		waiting.Done()
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			return nil, errors.New("never cancelled")
+		}
+		if strings.Contains(d.Files[0], "ledger") {
+			return nil, errors.New("server error: overloaded")
+		}
+		return nil, ctx.Err()
+	}
+	rep, err := Run(context.Background(), Options{Specs: []Spec{{"openai", "m", ""}}, Cases: []string{"prober", "retry-body", "transfer-locks", "loader-ttl"}, Parallel: 4, Config: config.Default(), review: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"prober": "Key limit exceeded", "retry-body": "Key limit exceeded", "loader-ttl": "cancelled: openai:m refused the API key", "transfer-locks": "server error: overloaded"}
+	for _, r := range rep.Results {
+		if !strings.Contains(r.Error, want[r.Case]) {
+			t.Errorf("%s: error %q, want it to contain %q", r.Case, r.Error, want[r.Case])
+		}
 	}
 }
