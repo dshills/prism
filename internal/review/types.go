@@ -72,7 +72,7 @@ type Finding struct {
 	Severity   Severity   `json:"severity"`
 	Category   Category   `json:"category"`
 	Title      string     `json:"title"`
-	Message    string     `json:"message"`
+	Message    string     `json:"message,omitempty"`
 	Suggestion string     `json:"suggestion,omitempty"`
 	Confidence float64    `json:"confidence"`
 	Locations  []Location `json:"locations"`

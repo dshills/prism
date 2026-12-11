@@ -125,6 +125,8 @@ func TestRefusedOutputLimit(t *testing.T) {
 			8192, 4096, true},
 		{"unrelated 400 with numbers", &requestError{status: 400, body: `{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}`},
 			32768, 0, false},
+		{"context window error mentioning max_tokens", &requestError{status: 400, body: `{"error":{"message":"max_tokens error; input tokens 16000 exceeds context window 128000"}}`},
+			32768, 0, false},
 		{"names the field but no smaller number", &requestError{status: 400, body: `{"error":{"message":"max_tokens must be an integer"}}`},
 			32768, 0, false},
 		{"server error", &requestError{status: 500, body: `max_tokens: 65536 > 64000`}, 65536, 0, false},

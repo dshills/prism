@@ -75,16 +75,19 @@ type Price struct {
 
 // CacheConfig controls caching behavior.
 type CacheConfig struct {
-	Enabled    bool   `json:"enabled"`
+	Enabled    *bool  `json:"enabled,omitempty"`
 	Dir        string `json:"dir,omitempty"`
 	TTLSeconds int    `json:"ttlSeconds"`
 }
 
 // PrivacyConfig controls privacy/redaction behavior.
 type PrivacyConfig struct {
-	RedactSecrets bool     `json:"redactSecrets"`
+	RedactSecrets *bool    `json:"redactSecrets,omitempty"`
 	RedactPaths   []string `json:"redactPaths,omitempty"`
 }
+
+// Bool returns a pointer to v for setting pointer-typed config booleans.
+func Bool(v bool) *bool { return &v }
 
 // Default returns a Config with all defaults applied.
 func Default() Config {
@@ -100,11 +103,11 @@ func Default() Config {
 		MaxDiffBytes: 500000,
 		ChunkBytes:   24000,
 		Cache: CacheConfig{
-			Enabled:    true,
+			Enabled:    Bool(true),
 			TTLSeconds: 86400,
 		},
 		Privacy: PrivacyConfig{
-			RedactSecrets: true,
+			RedactSecrets: Bool(true),
 			RedactPaths:   []string{"**/.env", "**/*secrets*"},
 		},
 	}
@@ -314,14 +317,13 @@ func mergeFile(dst *Config, src Config) {
 	if src.Cache.TTLSeconds > 0 {
 		dst.Cache.TTLSeconds = src.Cache.TTLSeconds
 	}
-	// Bool fields: JSON zero value for bool is false, so we can't distinguish
-	// "unset" from "explicitly false" without custom unmarshaling. Use a heuristic:
-	// if the file had any non-zero field, it was loaded and we trust its booleans.
-	fileLoaded := src.Provider != "" || src.Model != "" || src.Format != "" || len(src.Compare) > 0 ||
-		src.MaxFindings > 0 || src.ContextLines > 0 || src.MaxDiffBytes > 0 || src.Cache.Dir != "" || src.Cache.TTLSeconds > 0
-	if fileLoaded {
-		dst.Cache.Enabled = src.Cache.Enabled
-		dst.Privacy.RedactSecrets = src.Privacy.RedactSecrets
+	if src.Cache.Enabled != nil {
+		v := *src.Cache.Enabled
+		dst.Cache.Enabled = &v
+	}
+	if src.Privacy.RedactSecrets != nil {
+		v := *src.Privacy.RedactSecrets
+		dst.Privacy.RedactSecrets = &v
 	}
 	if len(src.Privacy.RedactPaths) > 0 {
 		dst.Privacy.RedactPaths = src.Privacy.RedactPaths
@@ -585,4 +587,16 @@ func (c Config) ShouldFunctionContext() bool {
 // true unless explicitly turned off.
 func (c Config) ShouldAutoExclude() bool {
 	return c.AutoExclude == nil || *c.AutoExclude
+}
+
+// CacheEnabled reports whether response caching is enabled; true unless
+// explicitly turned off.
+func (c Config) CacheEnabled() bool {
+	return c.Cache.Enabled == nil || *c.Cache.Enabled
+}
+
+// ShouldRedactSecrets reports whether secret redaction is enabled; true unless
+// explicitly turned off.
+func (c Config) ShouldRedactSecrets() bool {
+	return c.Privacy.RedactSecrets == nil || *c.Privacy.RedactSecrets
 }

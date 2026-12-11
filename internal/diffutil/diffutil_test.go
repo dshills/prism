@@ -97,3 +97,156 @@ func TestPathFromSection_TrailingTab(t *testing.T) {
 		t.Errorf("PathFromSection = %q, want %q", got, "hello world.go")
 	}
 }
+
+func TestPathFromSection_IgnoresHunkBody(t *testing.T) {
+	sec := "diff --git a/real.go b/real.go\n@@ -1 +1 @@\n+++ b/fake.go\n"
+	if got := PathFromSection(sec); got != "" {
+		t.Errorf("PathFromSection matched hunk body line: got %q, want empty", got)
+	}
+}
+
+func TestPlainFileSections(t *testing.T) {
+	a := FormatFileSection("pkg/a.go", []byte("package pkg\n\nfunc A() {}\n"))
+	b := FormatFileSection("pkg/b.go", []byte("package pkg\nfunc B() {}")) // no trailing newline
+	bundle := a + b
+
+	sections := SplitSections(bundle)
+	if len(sections) != 2 {
+		t.Fatalf("SplitSections got %d, want 2", len(sections))
+	}
+	if p := PathFromSection(sections[0]); p != "pkg/a.go" {
+		t.Errorf("PathFromSection[0] = %q, want pkg/a.go", p)
+	}
+	if p := PathFromSection(sections[1]); p != "pkg/b.go" {
+		t.Errorf("PathFromSection[1] = %q, want pkg/b.go", p)
+	}
+	if !IsNewFile(sections[0]) || !IsNewFile(sections[1]) {
+		t.Error("plain file sections starting at line 1 should report IsNewFile == true")
+	}
+
+	lines := PostImageLines(sections[0])
+	if len(lines) != 3 || lines[0].Text != "package pkg" || lines[0].NewLine != 1 || lines[2].Text != "func A() {}" || lines[2].NewLine != 3 {
+		t.Errorf("PostImageLines(a) = %+v", lines)
+	}
+	linesB := PostImageLines(sections[1])
+	if len(linesB) != 2 || linesB[1].Text != "func B() {}" || linesB[1].NewLine != 2 {
+		t.Errorf("PostImageLines(b) = %+v", linesB)
+	}
+
+	// Partial slices are NOT IsNewFile (even when starting at line 1) and offset NewLine properly.
+	part := FormatFileLines("pkg/a.go", 10, []string{"x := 1", "y := 2"})
+	if IsNewFile(part) {
+		t.Error("partial slice starting at line 10 must not report IsNewFile == true")
+	}
+	partLines := PostImageLines(part)
+	if len(partLines) != 2 || partLines[0].NewLine != 10 || partLines[1].NewLine != 11 {
+		t.Errorf("PostImageLines(part) = %+v", partLines)
+	}
+	partOne := FormatFileLines("pkg/a.go", 1, []string{"package pkg"})
+	if IsNewFile(partOne) {
+		t.Error("partial slice starting at line 1 must not report IsNewFile == true")
+	}
+
+	// Plain file containing a literal "diff --git" line must not be split.
+	withDiffText := FormatFileSection("fixtures/sample.txt", []byte("header\ndiff --git a/x b/x\nfooter\n"))
+	secs := SplitSections(withDiffText + b)
+	if len(secs) != 2 {
+		t.Fatalf("SplitSections split plain file on literal diff --git: got %d sections", len(secs))
+	}
+
+	// Single blank source line must be preserved.
+	blank := FormatFileSection("empty_line.txt", []byte("\n"))
+	if bl := PostImageLines(blank); len(bl) != 1 || bl[0].Text != "" || bl[0].NewLine != 1 {
+		t.Errorf("PostImageLines(single blank line) = %+v, want 1 empty line at line 1", bl)
+	}
+}
+
+func TestCompactDiffForLLM(t *testing.T) {
+	// Standard modified file strips diff --git, index, and duplicate --- a/path.
+	modified := "diff --git a/pkg/a.go b/pkg/a.go\n" +
+		"index 1234567..89abcdef 100644\n" +
+		"--- a/pkg/a.go\n" +
+		"+++ b/pkg/a.go\n" +
+		"@@ -10,2 +10,3 @@ func f() {\n" +
+		" index := 1\n" +
+		"+diff --git stays inside hunk\n" +
+		"}\n"
+	wantMod := "+++ b/pkg/a.go\n" +
+		"@@ -10,2 +10,3 @@ func f() {\n" +
+		" index := 1\n" +
+		"+diff --git stays inside hunk\n" +
+		"}\n"
+	if got := CompactDiffForLLM(modified); got != wantMod {
+		t.Errorf("modified:\ngot:\n%s\nwant:\n%s", got, wantMod)
+	}
+
+	// New file preserves new file mode and --- /dev/null.
+	added := "diff --git a/new.go b/new.go\n" +
+		"new file mode 100644\n" +
+		"index 0000000..1111111\n" +
+		"--- /dev/null\n" +
+		"+++ b/new.go\n" +
+		"@@ -0,0 +1 @@\n+package p\n"
+	wantAdded := "new file mode 100644\n--- /dev/null\n+++ b/new.go\n@@ -0,0 +1 @@\n+package p\n"
+	if got := CompactDiffForLLM(added); got != wantAdded {
+		t.Errorf("added:\ngot:\n%s\nwant:\n%s", got, wantAdded)
+	}
+
+	// Renamed file keeps rename headers and differing --- a/old.
+	renamed := "diff --git a/old.go b/new.go\n" +
+		"similarity index 90%\n" +
+		"rename from old.go\n" +
+		"rename to new.go\n" +
+		"index 1111111..2222222 100644\n" +
+		"--- a/old.go\n" +
+		"+++ b/new.go\n" +
+		"@@ -1 +1 @@\n-a\n+b\n"
+	wantRenamed := "similarity index 90%\nrename from old.go\nrename to new.go\n--- a/old.go\n+++ b/new.go\n@@ -1 +1 @@\n-a\n+b\n"
+	if got := CompactDiffForLLM(renamed); got != wantRenamed {
+		t.Errorf("renamed:\ngot:\n%s\nwant:\n%s", got, wantRenamed)
+	}
+
+	// Binary/mode-only section without ---/+++ keeps diff --git but strips index.
+	bin := "diff --git a/img.png b/img.png\nindex 111..222 100644\nBinary files a/img.png and b/img.png differ\n"
+	wantBin := "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
+	if got := CompactDiffForLLM(bin); got != wantBin {
+		t.Errorf("binary:\ngot:\n%s\nwant:\n%s", got, wantBin)
+	}
+
+	// Plain file sections pass through untouched even if containing "diff --git ".
+	plain := FormatFileSection("doc.txt", []byte("diff --git a/x b/x\nindex 1..2\n"))
+	if got := CompactDiffForLLM(plain); got != plain {
+		t.Errorf("plain section modified:\ngot:\n%s\nwant:\n%s", got, plain)
+	}
+}
+
+func TestGitQuotedPathsAndAmbiguousHeaders(t *testing.T) {
+	// Git C-quoted UTF-8 and tab paths in +++/--- headers.
+	quoted := "diff --git \"a/caf\\303\\251\\tfile.go\" \"b/caf\\303\\251\\tfile.go\"\n" +
+		"--- \"a/caf\\303\\251\\tfile.go\"\n" +
+		"+++ \"b/caf\\303\\251\\tfile.go\"\n" +
+		"@@ -1 +1 @@\n-a\n+b\n"
+	want := "café\tfile.go"
+	if got := PathFromSection(quoted); got != want {
+		t.Errorf("PathFromSection(quoted) = %q, want %q", got, want)
+	}
+	if paths := PathsFromSection(quoted); len(paths) != 1 || paths[0] != want {
+		t.Errorf("PathsFromSection(quoted) = %q, want [%q]", paths, want)
+	}
+
+	// Mode-only section with path containing " b/".
+	ambig := "diff --git a/dir b/file.go b/dir b/file.go\nold mode 100644\nnew mode 100755\n"
+	if paths := PathsFromSection(ambig); len(paths) != 1 || paths[0] != "dir b/file.go" {
+		t.Errorf("PathsFromSection(ambig) = %q, want [\"dir b/file.go\"]", paths)
+	}
+
+	// Plain file section with newline in filename round-trips cleanly.
+	nlPath := "weird\nname.go"
+	sec := FormatFileSection(nlPath, []byte("package p\n"))
+	if secs := SplitSections(sec); len(secs) != 1 {
+		t.Fatalf("SplitSections(newline path) = %d sections, want 1", len(secs))
+	}
+	if got := PathFromSection(sec); got != nlPath {
+		t.Errorf("PathFromSection(newline path) = %q, want %q", got, nlPath)
+	}
+}

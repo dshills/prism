@@ -35,9 +35,22 @@ type compareModelResult struct {
 
 // CompareOptions controls how compare mode constructs prompts.
 type CompareOptions struct {
-	Builder PromptBuilder // nil = use default diff prompts
+	Builder            PromptBuilder             // nil = use default diff prompts
+	SharedSystemPrompt SharedSystemPromptBuilder // optional invariant system prompt across chunks
 	// AlwaysChunk chunks the diff even when it is small (codebase reviews).
 	AlwaysChunk bool
+}
+
+// CodebaseCompareOptions builds CompareOptions for multi-model codebase
+// reviews with per-file finding limits and a shared invariant system prompt.
+func CodebaseCompareOptions(maxPerFile int) CompareOptions {
+	return CompareOptions{
+		Builder: func(chunkDiff string, files []string, c config.Config, r *Rules) (string, string) {
+			return CodebaseSystemPromptWithRules(files, r), BuildCodebaseUserPrompt(chunkDiff, files, c.MaxFindings, maxPerFile, c.FailOn, c.MinSeverity, r)
+		},
+		SharedSystemPrompt: codebaseSharedSystemPrompt,
+		AlwaysChunk:        true,
+	}
 }
 
 // RunCompare runs reviews independently across multiple provider:model pairs
@@ -81,7 +94,11 @@ func RunCompareWithOptions(ctx context.Context, diff gitctx.DiffResult, models [
 			defer wg.Done()
 			mcfg := cfg
 			mcfg.Provider, mcfg.Model, mcfg.Fallback = providerName, modelName, ""
-			findings, cov, llmMs, _, err := collectFindings(ctx, diff, mcfg, reviewOpts{builder: opts.Builder, alwaysChunk: opts.AlwaysChunk})
+			findings, cov, llmMs, _, err := collectFindings(ctx, diff, mcfg, reviewOpts{
+				builder:     opts.Builder,
+				sharedSysFn: opts.SharedSystemPrompt,
+				alwaysChunk: opts.AlwaysChunk,
+			})
 			if err != nil {
 				err = fmt.Errorf("%s: %w", spec, err)
 			}

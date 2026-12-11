@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,28 +16,6 @@ import (
 	"github.com/dshills/prism/internal/providers"
 	"github.com/dshills/prism/internal/redact"
 )
-
-// rawFinding is the JSON structure returned by the LLM and also used for
-// cache storage. Provider/Model are set only on the cache-storage path so
-// cached findings round-trip their provenance; LLM responses won't populate
-// them (the model doesn't know its own identity) — the engine stamps those
-// from the provider after parsing.
-type rawFinding struct {
-	Severity   string   `json:"severity"`
-	Category   string   `json:"category"`
-	Title      string   `json:"title"`
-	Message    string   `json:"message"`
-	Suggestion string   `json:"suggestion"`
-	Confidence float64  `json:"confidence"`
-	Path       string   `json:"path"`
-	StartLine  int      `json:"startLine"`
-	EndLine    int      `json:"endLine"`
-	Tags       []string `json:"tags"`
-	Evidence   string   `json:"evidence,omitempty"`
-	Fix        *Fix     `json:"fix,omitempty"`
-	Provider   string   `json:"provider,omitempty"`
-	Model      string   `json:"model,omitempty"`
-}
 
 // newProvider creates the provider a review sends its prompts to. Tests
 // replace it to review without a real provider.
@@ -83,8 +62,22 @@ func noteFallback(cov *Coverage, reviewer providers.Reviewer) {
 
 // reviewOpts controls differences between Run() and RunCodebase() pipelines.
 type reviewOpts struct {
-	builder     PromptBuilder // nil = default diff prompts
-	alwaysChunk bool          // true = skip NeedsChunking() check
+	builder     PromptBuilder             // nil = default diff prompts
+	sharedSysFn SharedSystemPromptBuilder // nil when builder != nil unless set
+	alwaysChunk bool                      // true = skip NeedsChunking() check
+}
+
+// DiffOptionsFromConfig derives gitctx.DiffOptions from cfg so CLI, SDK, and
+// eval runners construct identical diff settings from one place.
+func DiffOptionsFromConfig(cfg config.Config) gitctx.DiffOptions {
+	return gitctx.DiffOptions{
+		ContextLines:    cfg.ContextLines,
+		MaxDiffBytes:    cfg.MaxDiffBytes,
+		Include:         cfg.Include,
+		Exclude:         cfg.Exclude,
+		NoAutoExclude:   !cfg.ShouldAutoExclude(),
+		FunctionContext: cfg.ShouldFunctionContext(),
+	}
 }
 
 // Run executes a review using the given diff result and configuration.
@@ -113,6 +106,39 @@ func promptFingerprint(builder PromptBuilder, cfg config.Config, rules *Rules) s
 		key += "\x00sets=" + string(sets)
 	}
 	h := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%x", h[:16])
+}
+
+// codebaseCachePrompt folds cfg.Privacy.RedactPaths and the set of excluded
+// sibling paths into the per-file codebase cache key using unambiguous
+// length-prefixed encoding, so changing path-redaction rules or moving a
+// sibling into a redacted path invalidates cached findings.
+func codebaseCachePrompt(prompt string, redactPaths []string, redactedExcluded []gitctx.Excluded) string {
+	if len(redactPaths) == 0 && len(redactedExcluded) == 0 {
+		return prompt
+	}
+	var b strings.Builder
+	b.WriteString(prompt)
+	if len(redactPaths) > 0 {
+		rp := slices.Clone(redactPaths)
+		slices.Sort(rp)
+		b.WriteString("\x00redactPaths=")
+		for _, p := range rp {
+			fmt.Fprintf(&b, "%d:%s;", len(p), p)
+		}
+	}
+	if len(redactedExcluded) > 0 {
+		ep := make([]string, len(redactedExcluded))
+		for i, e := range redactedExcluded {
+			ep[i] = e.Path
+		}
+		slices.Sort(ep)
+		b.WriteString("\x00excluded=")
+		for _, p := range ep {
+			fmt.Fprintf(&b, "%d:%s;", len(p), p)
+		}
+	}
+	h := sha256.Sum256([]byte(b.String()))
 	return fmt.Sprintf("%x", h[:16])
 }
 
@@ -176,6 +202,108 @@ func reviewPipeline(ctx context.Context, diff gitctx.DiffResult, cfg config.Conf
 	return report, nil
 }
 
+// redactDiff removes sections where any referenced path (including rename/copy
+// old or new paths) matches cfg.Privacy.RedactPaths and redacts inline secrets
+// when cfg.ShouldRedactSecrets is enabled.
+func redactDiff(diff string, files []string, cfg config.Config) (redacted string, keptFiles []string, excluded []gitctx.Excluded, removedBytes int) {
+	text := diff
+	keptFiles = files
+	if len(cfg.Privacy.RedactPaths) > 0 {
+		seenExcluded := make(map[string]bool)
+		removedPaths := make(map[string]bool)
+		retainedPaths := make(map[string]bool)
+		if text != "" {
+			sections := diffutil.SplitSections(text)
+			// Collect any redacted file names from files so unattributed
+			// sections (e.g. headerless diffs) fail closed when a redacted
+			// path is present in the input file list.
+			redactedInputFile := ""
+			for _, f := range files {
+				if redact.ShouldRedactPath(f, cfg.Privacy.RedactPaths) {
+					redactedInputFile = f
+					break
+				}
+			}
+			var b strings.Builder
+			b.Grow(len(text))
+			anyRemoved := false
+			unattributedRemoved := false
+			for _, sec := range sections {
+				secPaths := diffutil.PathsFromSection(sec)
+				matchedPath := ""
+				for _, p := range secPaths {
+					if redact.ShouldRedactPath(p, cfg.Privacy.RedactPaths) {
+						matchedPath = p
+						break
+					}
+				}
+				if matchedPath == "" && len(secPaths) == 0 {
+					// Fail closed when path redaction is configured and a
+					// section cannot be attributed to any file path.
+					unattributedRemoved = true
+					if redactedInputFile != "" {
+						matchedPath = redactedInputFile
+					} else {
+						matchedPath = "(unattributed)"
+					}
+				}
+				if matchedPath != "" {
+					anyRemoved = true
+					removedBytes += len(sec)
+					for _, p := range secPaths {
+						removedPaths[p] = true
+					}
+					if !seenExcluded[matchedPath] {
+						seenExcluded[matchedPath] = true
+						excluded = append(excluded, gitctx.Excluded{Path: matchedPath, Reason: gitctx.ReasonRedacted})
+					}
+					continue
+				}
+				for _, p := range secPaths {
+					retainedPaths[p] = true
+				}
+				b.WriteString(sec)
+			}
+			if anyRemoved {
+				text = b.String()
+			}
+			if unattributedRemoved {
+				// Files not represented by any retained section were not reviewed.
+				for _, f := range files {
+					if !retainedPaths[f] {
+						removedPaths[f] = true
+					}
+				}
+			}
+		}
+		if len(files) > 0 {
+			filtered := make([]string, 0, len(files))
+			for _, f := range files {
+				if redact.ShouldRedactPath(f, cfg.Privacy.RedactPaths) {
+					if !seenExcluded[f] {
+						seenExcluded[f] = true
+						excluded = append(excluded, gitctx.Excluded{Path: f, Reason: gitctx.ReasonRedacted})
+					}
+					continue
+				}
+				if removedPaths[f] && !retainedPaths[f] {
+					if !seenExcluded[f] {
+						seenExcluded[f] = true
+						excluded = append(excluded, gitctx.Excluded{Path: f, Reason: gitctx.ReasonRedacted})
+					}
+					continue
+				}
+				filtered = append(filtered, f)
+			}
+			keptFiles = filtered
+		}
+	}
+	if cfg.ShouldRedactSecrets() {
+		text = redact.Secrets(text)
+	}
+	return text, keptFiles, excluded, removedBytes
+}
+
 // collectFindings is a review of diff with cfg's model, up to its findings:
 // redact, chunk, replay or call the model (with repair, cut-off splitting
 // and partial results), then apply the rules' severity overrides. The
@@ -183,15 +311,16 @@ func reviewPipeline(ctx context.Context, diff gitctx.DiffResult, cfg config.Conf
 // not yet finalized. empty reports a diff with nothing to review. Compare
 // mode runs it once per model.
 func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Config, opts reviewOpts) (findings []Finding, cov Coverage, llmMs int64, empty bool, err error) {
-	// Redact secrets from diff before sending to provider
-	redactedDiff := diff.Diff
-	if cfg.Privacy.RedactSecrets {
-		redactedDiff = redact.Secrets(redactedDiff)
-	}
+	// Redact secrets and policy-excluded paths from diff before sending to provider.
+	redactedDiff, keptFiles, redactedExcluded, removedBytes := redactDiff(diff.Diff, diff.Files, cfg)
 
 	// FR-1: coverage is recorded for every outcome, including an empty diff.
-	cov = NewCoverage(ConfigReviewer(cfg.Provider, cfg.Model), len(diff.Files), diff.ReviewedBytes(), diff.TruncatedBytes)
-	cov.Excluded = diff.Excluded
+	reviewedBytes := diff.ReviewedBytes() - removedBytes
+	if reviewedBytes < 0 {
+		reviewedBytes = 0
+	}
+	cov = NewCoverage(ConfigReviewer(cfg.Provider, cfg.Model), len(keptFiles), reviewedBytes, diff.TruncatedBytes)
+	cov.Excluded = append(append([]gitctx.Excluded(nil), diff.Excluded...), redactedExcluded...)
 	cov.WidenedFiles = diff.WidenedFiles
 
 	if strings.TrimSpace(redactedDiff) == "" {
@@ -208,7 +337,7 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 	}
 
 	// Initialize cache
-	reviewCache, cerr := cache.New(cfg.Cache.Enabled, cfg.Cache.Dir, cfg.Cache.TTLSeconds)
+	reviewCache, cerr := cache.New(cfg.CacheEnabled(), cfg.Cache.Dir, cfg.Cache.TTLSeconds)
 	if cerr != nil {
 		// Cache failure is non-fatal, just disable it
 		reviewCache, _ = cache.New(false, "", 0)
@@ -221,8 +350,12 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 		return nil, cov, 0, false, fmt.Errorf("loading rules: %w", err)
 	}
 	builder := opts.builder
+	sharedSysFn := opts.sharedSysFn
 	if builder == nil {
 		builder = defaultPromptBuilder
+		if sharedSysFn == nil {
+			sharedSysFn = defaultSharedSystemPrompt
+		}
 	}
 
 	prompt := promptFingerprint(builder, cfg, rules)
@@ -230,16 +363,19 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 	if chunks != nil {
 		// Chunked: one cache entry per chunk, so a re-review after an edit
 		// sends only the chunks that changed.
-		findings, llmMs, err = reviewChunksCached(ctx, chunks, cfg, rules, builder, prompt, reviewCache, &cov)
+		findings, llmMs, err = reviewChunksCached(ctx, chunks, cfg, rules, builder, sharedSysFn, prompt, reviewCache, &cov)
 	} else {
-		findings, llmMs, err = reviewWholeCached(ctx, redactedDiff, diff.Files, cfg, rules, builder, prompt, reviewCache, &cov)
+		findings, llmMs, err = reviewWholeCached(ctx, redactedDiff, keptFiles, cfg, rules, builder, prompt, reviewCache, &cov)
 	}
 	if err != nil {
 		return nil, cov, llmMs, false, err
 	}
 
-	// Apply rules severity overrides
-	return ApplySeverityOverrides(findings, rules), cov, llmMs, false, nil
+	// Apply rules severity overrides and re-sort so downstream limits and
+	// confirmBlocking always see the updated severity order.
+	findings = ApplySeverityOverrides(findings, rules)
+	SortFindings(findings)
+	return findings, cov, llmMs, false, nil
 }
 
 // reviewWholeCached reviews a diff that fits in one prompt, with one cache
@@ -298,7 +434,7 @@ func reviewWholeCached(ctx context.Context, redactedDiff string, files []string,
 // reviewed is stored even when another one failed, so a rerun sends only the
 // chunks that did not succeed. A chunk that fails is a coverage skip, unless
 // chunkFailures finds the failure fatal.
-func reviewChunksCached(ctx context.Context, chunks []Chunk, cfg config.Config, rules *Rules, builder PromptBuilder, prompt string, rc *cache.Cache, cov *Coverage) ([]Finding, int64, error) {
+func reviewChunksCached(ctx context.Context, chunks []Chunk, cfg config.Config, rules *Rules, builder PromptBuilder, sharedSysFn SharedSystemPromptBuilder, prompt string, rc *cache.Cache, cov *Coverage) ([]Finding, int64, error) {
 	keys := make([]string, len(chunks))
 	perChunk := make([][]Finding, len(chunks))
 	var todo []int
@@ -323,7 +459,7 @@ func reviewChunksCached(ctx context.Context, chunks []Chunk, cfg config.Config, 
 	if err != nil {
 		return nil, 0, err
 	}
-	run := reviewChunks(ctx, chunks, todo, provider, cfg, rules, builder)
+	run := reviewChunks(ctx, chunks, todo, provider, cfg, rules, builder, sharedSysFn)
 	noteFallback(cov, provider)
 	cov.LLMCalls = run.calls
 	cov.Splits = run.splits
@@ -358,345 +494,10 @@ func putFindings(rc *cache.Cache, key string, findings []Finding) {
 	}
 }
 
-func parseFindings(content string) ([]Finding, error) {
-	content = strings.TrimSpace(content)
-
-	// Strip markdown code fences if present
-	if strings.HasPrefix(content, "```") {
-		lines := strings.Split(content, "\n")
-		if len(lines) >= 2 {
-			// Remove first line (```json) and last line (```)
-			start := 1
-			end := len(lines)
-			if strings.TrimSpace(lines[end-1]) == "```" {
-				end = end - 1
-			}
-			if start < end {
-				content = strings.Join(lines[start:end], "\n")
-			} else {
-				// Empty code fence (e.g., "```\n```") — treat as empty array
-				content = "[]"
-			}
-		}
-	}
-
-	raw, err := decodeRawFindings(content)
-	if err != nil {
-		return nil, err
-	}
-	return rawToFindings(raw), nil
-}
-
-// rawToFindings converts decoded response findings to Findings with IDs.
-func rawToFindings(raw []rawFinding) []Finding {
-	findings := make([]Finding, 0, len(raw))
-	for _, r := range raw {
-		f := Finding{
-			Severity:   Severity(r.Severity),
-			Category:   Category(r.Category),
-			Title:      r.Title,
-			Message:    r.Message,
-			Suggestion: r.Suggestion,
-			Confidence: r.Confidence,
-			Tags:       r.Tags,
-			Evidence:   r.Evidence,
-			Fix:        usableFix(r.Fix),
-			Provider:   r.Provider,
-			Model:      r.Model,
-			Locations: []Location{
-				{
-					Path: r.Path,
-					Lines: LineRange{
-						Start: r.StartLine,
-						End:   r.EndLine,
-					},
-				},
-			},
-		}
-		f.ID = generateFindingID(f)
-		findings = append(findings, f)
-	}
-	return findings
-}
-
-// decodeRawFindings reads a response's findings: a JSON array of them, or
-// the {"findings": [...]} object that structured output returns.
-func decodeRawFindings(content string) ([]rawFinding, error) {
-	if strings.HasPrefix(content, "{") {
-		var wrapped struct {
-			Findings *[]rawFinding `json:"findings"`
-		}
-		if err := json.Unmarshal([]byte(content), &wrapped); err != nil {
-			return nil, fmt.Errorf("invalid findings object: %w", err)
-		}
-		if wrapped.Findings == nil {
-			return nil, fmt.Errorf(`invalid findings object: no "findings" array`)
-		}
-		return *wrapped.Findings, nil
-	}
-	var raw []rawFinding
-	if err := json.Unmarshal([]byte(content), &raw); err != nil {
-		return nil, fmt.Errorf("invalid JSON array: %w", err)
-	}
-	return raw, nil
-}
-
-// usableFix is the fix a response gave, or nil when it gave none: the schema
-// requires the field, so "no fix" arrives as empty strings. A fix that
-// changes nothing is no fix either.
-func usableFix(f *Fix) *Fix {
-	if f == nil || strings.TrimSpace(f.Before) == "" || f.Before == f.After {
-		return nil
-	}
-	return &Fix{Before: f.Before, After: f.After}
-}
-
-// stampProvenance sets Provider and Model on every finding that doesn't
-// already have them. Used after parsing fresh LLM responses; cached findings
-// retain whatever the cache wrote.
-func stampProvenance(findings []Finding, provider, model string) []Finding {
-	for i := range findings {
-		if findings[i].Provider == "" {
-			findings[i].Provider = provider
-		}
-		if findings[i].Model == "" {
-			findings[i].Model = model
-		}
-	}
-	return findings
-}
-
-// findingsToRaw converts parsed Findings back to rawFinding format for cache storage.
-func findingsToRaw(findings []Finding) []rawFinding {
-	raw := make([]rawFinding, len(findings))
-	for i, f := range findings {
-		r := rawFinding{
-			Severity:   string(f.Severity),
-			Category:   string(f.Category),
-			Title:      f.Title,
-			Message:    f.Message,
-			Suggestion: f.Suggestion,
-			Confidence: f.Confidence,
-			Tags:       f.Tags,
-			Evidence:   f.Evidence,
-			Fix:        f.Fix,
-			Provider:   f.Provider,
-			Model:      f.Model,
-		}
-		if len(f.Locations) > 0 {
-			r.Path = f.Locations[0].Path
-			r.StartLine = f.Locations[0].Lines.Start
-			r.EndLine = f.Locations[0].Lines.End
-		}
-		raw[i] = r
-	}
-	return raw
-}
-
 // GenerateRunID creates a unique run identifier.
 func GenerateRunID() string {
 	h := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
 	return fmt.Sprintf("%x", h[:16])
-}
-
-// CodebaseConfig extends config with codebase-specific options.
-type CodebaseConfig struct {
-	config.Config
-	MaxFindingsPerFile int
-}
-
-// RunCodebase executes a full-codebase review.
-func RunCodebase(ctx context.Context, diff gitctx.DiffResult, cfg CodebaseConfig) (*Report, error) {
-	startTime := time.Now()
-
-	reviewCache, err := cache.New(cfg.Cache.Enabled, cfg.Cache.Dir, cfg.Cache.TTLSeconds)
-	if err != nil {
-		reviewCache, _ = cache.New(false, "", 0)
-	}
-
-	rules, err := LoadRules(cfg.RulesFile)
-	if err != nil {
-		return nil, fmt.Errorf("loading rules: %w", err)
-	}
-
-	return runCodebaseWithFileCache(ctx, diff, cfg, reviewCache, rules, startTime)
-}
-
-// runCodebaseWithFileCache implements per-file cache invalidation for codebase mode.
-// Each file section is checked individually against the cache; only cache misses
-// are sent to the LLM. Fresh findings are stored per-file so subsequent runs on
-// unchanged files return cached results without any LLM call.
-func runCodebaseWithFileCache(
-	ctx context.Context,
-	diff gitctx.DiffResult,
-	cfg CodebaseConfig,
-	reviewCache *cache.Cache,
-	rules *Rules,
-	startTime time.Time,
-) (*Report, error) {
-	var (
-		cachedFindings   []Finding
-		uncachedSections []string
-		freshFindings    []Finding
-		llmMs            int64
-	)
-
-	// Step 1: Apply redaction once; the same redacted text is used for both
-	// cache key derivation and LLM input (FR-5).
-	redactedDiff := diff.Diff
-	if cfg.Privacy.RedactSecrets {
-		redactedDiff = redact.Secrets(diff.Diff)
-	}
-
-	cov := NewCoverage(ConfigReviewer(cfg.Provider, cfg.Model), len(diff.Files), diff.ReviewedBytes(), diff.TruncatedBytes)
-	cov.Excluded = diff.Excluded
-	cov.WidenedFiles = diff.WidenedFiles
-
-	// Step 2: Nothing to review.
-	if strings.TrimSpace(redactedDiff) == "" {
-		return emptyReport(diff, startTime, cov), nil
-	}
-
-	// Step 3: Split into per-file sections.
-	sections := diffutil.SplitSections(redactedDiff)
-
-	maxPerFile := cfg.MaxFindingsPerFile
-	codebaseBuilder := func(chunkDiff string, files []string, c config.Config, r *Rules) (string, string) {
-		return CodebaseSystemPromptWithRules(files, r), BuildCodebaseUserPrompt(chunkDiff, files, c.MaxFindings, maxPerFile, c.FailOn, c.MinSeverity, r)
-	}
-	prompt := promptFingerprint(codebaseBuilder, cfg.Config, rules)
-
-	// Step 4: Check each section against the per-file cache.
-	for _, section := range sections {
-		key := fileCacheKey(cfg.Provider, cfg.Model, prompt, section)
-		if cached, ok := reviewCache.Get(key); ok {
-			parsed, err := parseReviewedFindings(cached, section)
-			if err == nil {
-				// Valid cache hit — collect findings and skip LLM for this file.
-				cachedFindings = append(cachedFindings, parsed...)
-				continue
-			}
-			// Corrupt entry: fall through and treat as a miss (FR-7).
-		}
-		uncachedSections = append(uncachedSections, section)
-	}
-
-	// Step 5: All files cached — skip LLM entirely (AC-1).
-	if len(uncachedSections) > 0 {
-		// Step 6: Build a filtered diff containing only cache-miss sections.
-		filteredDiff := strings.Join(uncachedSections, "")
-
-		// Step 7: Run the chunked review on uncached sections only.
-		provider, err := newReviewer(cfg.Config)
-		if err != nil {
-			return nil, err
-		}
-
-		chunks := SplitIntoChunks(filteredDiff, cfg.ChunkBytes)
-		cov.Chunks = len(chunks)
-		run := reviewChunks(ctx, chunks, nil, provider, cfg.Config, rules, codebaseBuilder)
-		noteFallback(&cov, provider)
-		llmMs, cov.LLMCalls, cov.Splits = run.llmMs, run.calls, run.splits
-		run.salvage.record(&cov)
-		cov.Tokens = run.usage.list()
-		priceTokens(cov.Tokens, cfg.Prices)
-		perChunk, errs := run.findings, run.errs
-
-		// Step 8: Store fresh findings per file for future cache hits (FR-4),
-		// only for the chunks that succeeded: a failed chunk's files must not
-		// be cached as clean.
-		haveResults := len(uncachedSections) < len(sections) // some files came from cache
-		for i, c := range chunks {
-			if errs[i] == nil {
-				if !run.fallback[i] && !run.partial[i] { // see chunkRun
-					storeFindingsPerFile(reviewCache, diffutil.SplitSections(c.Diff), perChunk[i], cfg.Provider, cfg.Model, prompt)
-				}
-				haveResults = true
-			}
-		}
-		skips, err := chunkFailures(ctx, chunks, errs, haveResults)
-		if err != nil {
-			return nil, fmt.Errorf("chunked review: %w", err)
-		}
-		cov.Skipped = append(cov.Skipped, skips...)
-		freshFindings = mergeChunkFindings(perChunk)
-	}
-
-	// Step 9: Merge cached and fresh findings.
-	allFindings := append(cachedFindings, freshFindings...)
-
-	// Step 10: Apply rules severity overrides.
-	allFindings = ApplySeverityOverrides(allFindings, rules)
-
-	// Step 11: Deduplicate (safety net for any cross-chunk duplicates).
-	allFindings = DeduplicateFindings(allFindings)
-
-	// Step 12: Sort high → medium → low, then by path, then by line.
-	SortFindings(allFindings)
-
-	// Step 13: Verify against the code (FR-5/FR-6; cached findings re-verify
-	// too), suppress accepted findings, and enforce MaxFindings on the merged
-	// set (FR-9).
-	allFindings, discarded, suppressed, err := FinalizeFindings(ctx, allFindings, diff, cfg.Config, &cov)
-	if err != nil {
-		return nil, err
-	}
-
-	// Every file came from the per-file cache: nothing was sent to a model.
-	if len(uncachedSections) == 0 {
-		cov.CacheHit = true
-		cov.Chunks = len(SplitIntoChunks(redactedDiff, cfg.ChunkBytes))
-		cov.CachedChunks = cov.Chunks
-	}
-	report := BuildReport(diff, allFindings, llmMs, time.Since(startTime).Milliseconds())
-	cov.Finalize()
-	report.Coverage = cov
-	report.Discarded = discarded
-	report.Suppressed = suppressed
-	return report, nil
-}
-
-// storeFindingsPerFile stores fresh LLM findings into the cache at per-file
-// granularity. Each section gets its own cache entry keyed by fileCacheKey
-// (provider, model, prompt fingerprint and section text) so only the changed
-// file is a miss on the next run.
-//
-// If ANY finding in the batch has no primary path the entire batch is left
-// uncached — we cannot attribute unattributable findings to a specific file,
-// and silently dropping them would cause them to disappear from subsequent
-// reports (FR-4, plan Design Decisions).
-//
-// All write errors are silently ignored (FR-7).
-func storeFindingsPerFile(reviewCache *cache.Cache, sections []string, findings []Finding, provider, model, prompt string) {
-	// Guard: if any finding lacks a primary path, skip the entire batch.
-	for _, f := range findings {
-		if len(f.Locations) == 0 || f.Locations[0].Path == "" {
-			return
-		}
-	}
-
-	// Group findings by primary file path.
-	byPath := make(map[string][]Finding)
-	for _, f := range findings {
-		path := f.Locations[0].Path
-		byPath[path] = append(byPath[path], f)
-	}
-
-	// Write one cache entry per section. Sections with no findings are stored
-	// as "[]" so they produce cache hits on the next run (FR-4, AC-5).
-	for _, section := range sections {
-		path := diffutil.PathFromSection(section)
-		if path == "" {
-			continue
-		}
-		key := fileCacheKey(provider, model, prompt, section)
-		raw := findingsToRaw(byPath[path]) // nil slice marshals as JSON []
-		data, err := json.Marshal(raw)
-		if err != nil {
-			continue
-		}
-		_ = reviewCache.Put(key, string(data))
-	}
 }
 
 // BuildReport constructs a Report from diff metadata, findings, and timing info.

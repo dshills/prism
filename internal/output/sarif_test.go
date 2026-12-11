@@ -35,6 +35,54 @@ func TestSARIFWriter_Empty(t *testing.T) {
 	if len(sarif.Runs[0].Results) != 0 {
 		t.Errorf("Results count = %d, want 0", len(sarif.Runs[0].Results))
 	}
+	// SARIF v2.1.0 requires JSON arrays (not null) for results and rules.
+	if bytes.Contains(buf.Bytes(), []byte(`"results": null`)) {
+		t.Error("SARIF emitted null results instead of []")
+	}
+	if bytes.Contains(buf.Bytes(), []byte(`"rules": null`)) {
+		t.Error("SARIF emitted null rules instead of []")
+	}
+}
+
+func TestSARIFWriter_SchemaCompliance(t *testing.T) {
+	report := &review.Report{
+		Tool:    "prism",
+		Version: "1.0",
+		Inputs:  review.InputInfo{Mode: "staged"},
+		Findings: []review.Finding{
+			{
+				ID:         "f1",
+				Severity:   review.SeverityHigh,
+				Category:   review.CategoryBug,
+				Title:      "Zero line finding",
+				Message:    "No line number",
+				Suggestion: "Fix it",
+				Fix:        &review.Fix{Before: "old", After: "new"},
+				Locations:  []review.Location{{Path: "a.go", Lines: review.LineRange{Start: 0, End: 0}}},
+			},
+		},
+	}
+	var buf bytes.Buffer
+	if err := (&SARIFWriter{}).Write(&buf, report); err != nil {
+		t.Fatalf("Write error: %v", err)
+	}
+	if bytes.Contains(buf.Bytes(), []byte(`"startLine": 0`)) {
+		t.Errorf("SARIF must not emit startLine: 0:\n%s", buf.String())
+	}
+	var sarif sarifLog
+	if err := json.Unmarshal(buf.Bytes(), &sarif); err != nil {
+		t.Fatalf("Invalid SARIF JSON: %v", err)
+	}
+	res := sarif.Runs[0].Results[0]
+	if res.Locations[0].PhysicalLocation.Region != nil {
+		t.Errorf("Region should be omitted when StartLine < 1, got %+v", res.Locations[0].PhysicalLocation.Region)
+	}
+	if bytes.Contains(buf.Bytes(), []byte(`"fixes"`)) {
+		t.Errorf("SARIF must not emit fabricated executable fixes:\n%s", buf.String())
+	}
+	if res.Properties == nil || res.Properties.Suggestion != "Fix it" || res.Properties.Fix == nil || res.Properties.Fix.After != "new" {
+		t.Errorf("SARIF result properties should carry suggestion and fix, got %+v", res.Properties)
+	}
 }
 
 func TestSARIFWriter_WithFindings(t *testing.T) {
@@ -112,12 +160,9 @@ func TestSARIFWriter_WithFindings(t *testing.T) {
 		t.Errorf("partialFingerprints[%s] = %q, want %q", sarifFingerprintKey, got, "abc")
 	}
 
-	// Check fixes (suggestion)
-	if len(run.Results[0].Fixes) != 1 {
-		t.Fatalf("Results[0] has %d fixes, want 1", len(run.Results[0].Fixes))
-	}
-	if run.Results[0].Fixes[0].Description.Text != "Use parameterized queries" {
-		t.Errorf("Fix text = %q", run.Results[0].Fixes[0].Description.Text)
+	// Check suggestion carried in result properties (non-destructive, SARIF v2.1.0 compliant)
+	if run.Results[0].Properties == nil || run.Results[0].Properties.Suggestion != "Use parameterized queries" {
+		t.Errorf("Suggestion property = %+v, want %q", run.Results[0].Properties, "Use parameterized queries")
 	}
 
 	// Low severity -> note level

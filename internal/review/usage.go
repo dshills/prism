@@ -18,9 +18,9 @@ type TokenUsage struct {
 	Model    string `json:"model"`
 	providers.Usage
 	// CostUSD estimates the cost in US dollars from the model's price per
-	// million tokens, or is the cost the provider reported; absent when
-	// neither is known. A price counts cached input at the full input price,
-	// so an estimate is an upper bound.
+	// million tokens (applying provider cache-read/write multipliers when
+	// known), or is the cost the provider reported; absent when neither is
+	// known.
 	CostUSD *float64 `json:"costUSD,omitempty"`
 }
 
@@ -140,8 +140,41 @@ func priceTokens(tokens []TokenUsage, configured map[string]config.Price) {
 			tokens[i].CostUSD = nil
 			continue
 		}
-		cost := (float64(t.InputTokens)*p.Input + float64(t.OutputTokens)*p.Output) / 1e6
+		readMult, writeMult := cacheMultipliers(t.Provider, t.Model)
+		cached := min(max(t.CachedInputTokens, 0), t.InputTokens)
+		created := min(max(t.CacheCreationInputTokens, 0), t.InputTokens-cached)
+		uncached := t.InputTokens - cached - created
+		inputCost := (float64(uncached) + float64(cached)*readMult + float64(created)*writeMult) * p.Input
+		cost := (inputCost + float64(t.OutputTokens)*p.Output) / 1e6
 		tokens[i].CostUSD = &cost
+	}
+}
+
+// cacheMultipliers returns the prompt-cache read and write input-price
+// multipliers for provider and model. Unknown providers fall back to 1.0.
+func cacheMultipliers(provider, model string) (read, write float64) {
+	m := strings.TrimPrefix(strings.ToLower(model), "ft:")
+	switch provider {
+	case "anthropic":
+		return 0.1, 1.25
+	case "openai":
+		if strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6") {
+			return 0.1, 1.0
+		}
+		if strings.HasPrefix(m, "o3-mini") {
+			return 0.5, 1.0
+		}
+		if strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") || strings.HasPrefix(m, "gpt-4.1") {
+			return 0.25, 1.0
+		}
+		return 0.5, 1.0
+	case "gemini", "google":
+		if strings.HasPrefix(m, "gemini-2.5") || strings.HasPrefix(m, "gemini-3") {
+			return 0.1, 1.0
+		}
+		return 0.25, 1.0
+	default:
+		return 1.0, 1.0
 	}
 }
 

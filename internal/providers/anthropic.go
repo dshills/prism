@@ -1,11 +1,9 @@
 package providers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"time"
@@ -35,7 +33,7 @@ func NewAnthropic(model string) (*Anthropic, error) {
 	return &Anthropic{
 		apiKey: key,
 		model:  model,
-		client: &http.Client{Timeout: 120 * time.Second},
+		client: newHTTPClient(300 * time.Second),
 	}, nil
 }
 
@@ -91,78 +89,41 @@ func (a *Anthropic) review(ctx context.Context, req ReviewRequest, structured, w
 		return ReviewResponse{}, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	var (
-		resp ReviewResponse
-		cost spent
-	)
-	err = retryWithBackoff(ctx, 3, func() error {
-		httpReq, err := http.NewRequestWithContext(ctx, "POST", anthropicAPIURL, bytes.NewReader(payload))
-		if err != nil {
-			return fmt.Errorf("creating request: %w", err)
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("x-api-key", a.apiKey)
-		httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
-
-		httpResp, err := a.client.Do(httpReq)
-		if err != nil {
-			cost.lost(err)
-			return fmt.Errorf("sending request: %w", err)
-		}
-		defer func() { _ = httpResp.Body.Close() }()
-
-		respBody, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			if httpResp.StatusCode == http.StatusOK {
-				cost.unread() // answered, and billed, before the connection dropped
+	headers := map[string]string{
+		"x-api-key":         a.apiKey,
+		"anthropic-version": anthropicAPIVersion,
+	}
+	return doJSONRequest(ctx, a.client, anthropicAPIURL, headers, payload, a.Name(), a.model,
+		func(respBody []byte, resp *ReviewResponse, cost *spent) error {
+			var result anthropicResponse
+			if err := json.Unmarshal(respBody, &result); err != nil {
+				cost.unread()
+				return &brokenResponse{msg: "parsing response", err: err}
 			}
-			return fmt.Errorf("reading response: %w", err)
-		}
 
-		if httpResp.StatusCode == 429 {
-			return newRateLimitError(httpResp.Header)
-		}
-		if httpResp.StatusCode == 401 || httpResp.StatusCode == 403 {
-			return &authError{message: string(respBody)}
-		}
-		if httpResp.StatusCode >= 500 {
-			return newServerError(httpResp.StatusCode, httpResp.Header, string(respBody))
-		}
-		if httpResp.StatusCode != 200 {
-			return &requestError{status: httpResp.StatusCode, body: string(respBody)}
-		}
-
-		var result anthropicResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			cost.unread()
-			return &brokenResponse{msg: "parsing response", err: err}
-		}
-
-		// Recorded before any check, so a cut-off answer reports its tokens.
-		resp = ReviewResponse{Provider: a.Name(), Model: a.model, Usage: result.Usage.usage()}
-		cost.answered(resp.Usage)
-		if result.StopReason == "max_tokens" {
-			return &truncatedError{maxTokens: maxTokens}
-		}
-		var content string
-		for _, block := range result.Content {
-			if block.Type == "text" {
-				content += block.Text
+			// Recorded before any check, so a cut-off answer reports its tokens.
+			*resp = ReviewResponse{Provider: a.Name(), Model: a.model, Usage: result.Usage.usage()}
+			cost.answered(resp.Usage)
+			if result.StopReason == "max_tokens" {
+				return &truncatedError{maxTokens: maxTokens}
 			}
-		}
-		if content == "" {
-			if r := result.StopReason; r != "" && r != "end_turn" && r != "stop_sequence" {
-				return fmt.Errorf("empty text content in API response (stop reason %q)", r)
+			var content string
+			for _, block := range result.Content {
+				if block.Type == "text" {
+					content += block.Text
+				}
 			}
-			return &brokenResponse{msg: "empty text content in API response"}
-		}
+			if content == "" {
+				if r := result.StopReason; r != "" && r != "end_turn" && r != "stop_sequence" {
+					return fmt.Errorf("empty text content in API response (stop reason %q)", r)
+				}
+				return &brokenResponse{msg: "empty text content in API response"}
+			}
 
-		resp.Content = content
-		resp.TokensUsed = resp.Usage.InputTokens + resp.Usage.OutputTokens
-		return nil
-	})
-	cost.into(&resp)
-	return resp, err
+			resp.Content = content
+			resp.TokensUsed = resp.Usage.InputTokens + resp.Usage.OutputTokens
+			return nil
+		})
 }
 
 type anthropicRequest struct {
@@ -175,11 +136,13 @@ type anthropicRequest struct {
 	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
 }
 
-// anthropicCacheMinChars is the system prompt length, about 1,000 tokens,
-// from which it is marked for prompt caching: the chunks of a review share
-// it, so each after the first reads it from cache instead of paying for it
-// again. Below the models' minimum cacheable length a mark does nothing.
-const anthropicCacheMinChars = 4000
+// anthropicCacheMinChars is the system prompt length from which it is marked
+// for prompt caching: the chunks of a review share it, so each after the first
+// reads it from cache instead of paying for it again. Anthropic safely ignores
+// cache_control when total cacheable tokens (system + schema) sit below a
+// model's minimum, whereas 1,024+ chars combined with the JSON schema already
+// clear 1,024 tokens on current Claude models.
+const anthropicCacheMinChars = 1024
 
 type anthropicSystemBlock struct {
 	Type         string                 `json:"type"`
@@ -241,9 +204,10 @@ type anthropicUsage struct {
 // usage counts all input, cached or not, as InputTokens.
 func (u anthropicUsage) usage() Usage {
 	return Usage{
-		InputTokens:       u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
-		OutputTokens:      u.OutputTokens,
-		CachedInputTokens: u.CacheReadInputTokens,
-		CostMissing:       true, // Anthropic reports no cost
+		InputTokens:              u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+		OutputTokens:             u.OutputTokens,
+		CachedInputTokens:        u.CacheReadInputTokens,
+		CacheCreationInputTokens: u.CacheCreationInputTokens,
+		CostMissing:              true, // Anthropic reports no cost
 	}
 }

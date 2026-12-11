@@ -26,13 +26,15 @@ const (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "prism",
-	Short: "Local AI code review CLI",
-	Long:  "Prism reviews code changes using LLM providers and emits findings with deterministic exit codes.",
+	Use:          "prism",
+	Short:        "Local AI code review CLI",
+	Long:         "Prism reviews code changes using LLM providers and emits findings with deterministic exit codes.",
+	SilenceUsage: true,
 }
 
 // Run executes the root command and returns an exit code.
 func Run() int {
+	exitCode = ExitSuccess
 	rootCmd.AddCommand(reviewCmd)
 	rootCmd.AddCommand(configCmd)
 	rootCmd.AddCommand(modelsCmd)

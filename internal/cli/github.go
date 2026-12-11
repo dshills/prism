@@ -54,7 +54,10 @@ var githubCmd = &cobra.Command{
 			return nil
 		}
 
-		ctx := context.Background()
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
 
 		// Fetch PR diff
 		fmt.Fprintf(os.Stderr, "Fetching PR #%d from %s/%s...\n", prNumber, owner, repo)
@@ -85,6 +88,11 @@ var githubCmd = &cobra.Command{
 			Range: fmt.Sprintf("#%d", prNumber),
 		}
 
+		if flagNoRedact {
+			cfg.Privacy.RedactSecrets = config.Bool(false)
+			fmt.Fprintln(os.Stderr, "WARNING: secret redaction is disabled")
+		}
+
 		// Run review
 		report, err := review.Run(ctx, diffResult, cfg)
 		if err != nil {
@@ -109,7 +117,7 @@ var githubCmd = &cobra.Command{
 		}
 
 		// Write local output
-		if err := output.WriteReport(report, cfg.Format, flagOut); err != nil {
+		if err := output.WriteReportWithOptions(report, cfg.Format, flagOut, outputOpts()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
@@ -143,7 +151,7 @@ var githubCmd = &cobra.Command{
 
 func init() {
 	addReviewFlags(githubCmd)
-	githubCmd.Flags().StringVar(&flagGHOwner, "owner", "", "GitHub repository owner (auto-detected if omitted)")
-	githubCmd.Flags().StringVar(&flagGHRepo, "repo", "", "GitHub repository name (auto-detected if omitted)")
-	githubCmd.Flags().BoolVar(&flagGHDryRun, "dry-run", false, "Run review but don't post to GitHub")
+	githubCmd.PersistentFlags().StringVar(&flagGHOwner, "owner", "", "GitHub repository owner (auto-detected if omitted)")
+	githubCmd.PersistentFlags().StringVar(&flagGHRepo, "repo", "", "GitHub repository name (auto-detected if omitted)")
+	githubCmd.PersistentFlags().BoolVar(&flagGHDryRun, "dry-run", false, "Run without posting to GitHub")
 }

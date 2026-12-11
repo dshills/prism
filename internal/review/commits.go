@@ -34,9 +34,14 @@ func NewThrottle(cfg config.Config) *Throttle {
 
 type throttleKey struct{}
 
-// WithThrottle makes every review run with ctx share t.
+// WithThrottle makes every review run with ctx share t and pauses t's limiter
+// whenever any provider receives an HTTP 429 response.
 func WithThrottle(ctx context.Context, t *Throttle) context.Context {
-	return context.WithValue(ctx, throttleKey{}, t)
+	ctx = context.WithValue(ctx, throttleKey{}, t)
+	if t != nil && t.limiter != nil {
+		ctx = providers.WithRateLimitHook(ctx, t.limiter.Pause)
+	}
+	return ctx
 }
 
 func throttleFrom(ctx context.Context) *Throttle {

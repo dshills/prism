@@ -137,6 +137,11 @@ func TestProviderForModel(t *testing.T) {
 		{"GLM-5.3", "wafer"},
 		{"DeepSeek-V4.1-Flash", "wafer"},
 		{"Kimi-K3", "wafer"},
+		// openrouter
+		{"openai/gpt-6.1-terra", "openrouter"},
+		{"anthropic/claude-opus-5.5", "openrouter"},
+		// ollama Hugging Face namespaced model
+		{"hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M", "ollama"},
 		// unknown
 		{"unknown-model", ""},
 		{"", ""},

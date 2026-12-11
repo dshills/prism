@@ -250,7 +250,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	diffOpts := DiffOptions(opts.Config)
+	// Isolate benchmark diffs from personal include/exclude/context settings
+	// in the user's config so every eval run measures the exact same corpus.
+	diffOpts := DiffOptions(config.Default())
 	diffs := make(map[string]gitctx.DiffResult, len(cases))
 	for _, c := range cases {
 		dir := filepath.Join(tmp, c.ID)
@@ -272,12 +274,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		c    Case
 		run  int
 	}
-	// Each model reviews every case once before it repeats one, so a
-	// refused key reaches a second case (and stops) early.
+	// Interleave models round-robin per (run, case) so multi-provider evals
+	// saturate every provider concurrently while still reaching a second case
+	// early for fast auth-refusal detection.
 	var jobs []job
-	for _, s := range opts.Specs {
-		for r := 1; r <= runs; r++ {
-			for _, c := range cases {
+	for r := 1; r <= runs; r++ {
+		for _, c := range cases {
+			for _, s := range opts.Specs {
 				jobs = append(jobs, job{s, c, r})
 			}
 		}
@@ -395,7 +398,8 @@ func reviewConfig(base config.Config, spec Spec, tmp string) config.Config {
 	cfg.Provider, cfg.Model, cfg.ReasoningEffort = spec.Provider, spec.Model, spec.Effort
 	cfg.Compare, cfg.Fallback, cfg.ConfirmBlocking = nil, "", ""
 	cfg.MinSeverity, cfg.RulesFile, cfg.BaselineFile = "", "", "none"
-	cfg.Cache.Enabled = false
+	cfg.Include, cfg.Exclude, cfg.Privacy.RedactPaths = nil, nil, nil
+	cfg.Cache.Enabled = config.Bool(false)
 	cfg.Cache.Dir = filepath.Join(tmp, ".cache")
 	return cfg
 }
@@ -420,7 +424,7 @@ func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffRes
 			cost += *t.CostUSD
 		}
 	}
-	if known {
+	if len(report.Coverage.Tokens) > 0 && known {
 		r.CostUSD = &cost
 	}
 	r.LLMCalls = report.Coverage.LLMCalls
@@ -506,7 +510,9 @@ func Summarize(results []Result, specs []Spec) []Summary {
 		for _, id := range r.Missed {
 			s.Missed[id]++
 		}
-		walls[r.Spec] = append(walls[r.Spec], r.WallMs)
+		if r.Error == "" || r.WallMs > 0 {
+			walls[r.Spec] = append(walls[r.Spec], r.WallMs)
+		}
 	}
 	var out []Summary
 	for _, spec := range specs {
@@ -524,11 +530,12 @@ func Summarize(results []Result, specs []Spec) []Summary {
 		if s.Recall+s.Precision > 0 {
 			s.F1 = 2 * s.Recall * s.Precision / (s.Recall + s.Precision)
 		}
-		w := walls[spec]
-		slices.Sort(w)
-		s.MedianMs = w[len(w)/2]
-		if len(w)%2 == 0 {
-			s.MedianMs = (w[len(w)/2-1] + w[len(w)/2]) / 2
+		if w := walls[spec]; len(w) > 0 {
+			slices.Sort(w)
+			s.MedianMs = w[len(w)/2]
+			if len(w)%2 == 0 {
+				s.MedianMs = (w[len(w)/2-1] + w[len(w)/2]) / 2
+			}
 		}
 		out = append(out, *s)
 	}

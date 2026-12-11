@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"time"
 
 	"github.com/dshills/prism/internal/diffutil"
@@ -73,54 +74,42 @@ type RepoMeta struct {
 // repoMetaTimeout is the per-command deadline for GetRepoMeta git calls.
 const repoMetaTimeout = 10 * time.Second
 
-// GetRepoMeta collects repository metadata from git.
-// The three rev-parse calls run concurrently to cut latency.
-// Each subprocess is bounded by repoMetaTimeout to prevent indefinite hangs
-// caused by locked indexes or filesystem issues.
+// GetRepoMeta collects repository metadata from git in a single rev-parse
+// subprocess on the common path, falling back to --show-toplevel for repos
+// with an unborn HEAD (no commits yet). Bounded by repoMetaTimeout to prevent
+// indefinite hangs caused by locked indexes or filesystem issues.
 func GetRepoMeta(ctx context.Context) (RepoMeta, error) {
-	type gitResult struct {
-		val string
-		err error
-	}
-
-	// Bound all three subprocess calls with a single shared deadline.
 	tCtx, tCancel := context.WithTimeout(ctx, repoMetaTimeout)
 	defer tCancel()
 
-	rootCh := make(chan gitResult, 1)
-	headCh := make(chan gitResult, 1)
-	branchCh := make(chan gitResult, 1)
-
-	go func() { v, e := gitOutputCtx(tCtx, "rev-parse", "--show-toplevel"); rootCh <- gitResult{v, e} }()
-	go func() { v, e := gitOutputCtx(tCtx, "rev-parse", "HEAD"); headCh <- gitResult{v, e} }()
-	go func() {
-		v, e := gitOutputCtx(tCtx, "rev-parse", "--abbrev-ref", "HEAD")
-		branchCh <- gitResult{v, e}
-	}()
-
-	// Buffered channels (cap 1) guarantee goroutines exit once they send,
-	// so early return on root error does not leak goroutines.
-	rootRes := <-rootCh
-	if rootRes.err != nil {
-		return RepoMeta{}, fmt.Errorf("not a git repository: %w", rootRes.err)
+	out, err := gitOutputCtx(tCtx, "rev-parse", "--show-toplevel", "HEAD", "--abbrev-ref", "HEAD")
+	if err == nil {
+		lines := strings.Split(strings.TrimRight(out, "\r\n"), "\n")
+		if len(lines) == 3 {
+			return RepoMeta{
+				Root:   strings.TrimSpace(lines[0]),
+				Head:   strings.TrimSpace(lines[1]),
+				Branch: strings.TrimSpace(lines[2]),
+			}, nil
+		}
 	}
 
-	headRes := <-headCh
-	branchRes := <-branchCh
-
-	head := ""
-	if headRes.err == nil {
-		head = strings.TrimSpace(headRes.val)
+	rootOut, rerr := gitOutputCtx(tCtx, "rev-parse", "--show-toplevel")
+	if rerr != nil {
+		return RepoMeta{}, fmt.Errorf("not a git repository: %w", rerr)
 	}
-	branch := ""
-	if branchRes.err == nil {
-		branch = strings.TrimSpace(branchRes.val)
+	meta := RepoMeta{Root: strings.TrimSpace(rootOut)}
+	if err == nil {
+		// Unusual multi-line output (e.g. a newline in the root path): fetch
+		// HEAD and branch separately so metadata is still complete.
+		if headOut, herr := gitOutputCtx(tCtx, "rev-parse", "HEAD"); herr == nil {
+			meta.Head = strings.TrimSpace(headOut)
+		}
+		if branchOut, berr := gitOutputCtx(tCtx, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil {
+			meta.Branch = strings.TrimSpace(branchOut)
+		}
 	}
-	return RepoMeta{
-		Root:   strings.TrimSpace(rootRes.val),
-		Head:   head,
-		Branch: branch,
-	}, nil
+	return meta, nil
 }
 
 // Unstaged returns the diff of working tree vs index.
@@ -161,7 +150,8 @@ func Commit(ctx context.Context, sha string, parent string, opts DiffOptions) (D
 		widened = 0
 		// Might be initial commit, try show. Every line of a first commit is
 		// added, so the context-lines setting has nothing to change here.
-		diff, err = gitOutputCtx(ctx, "show", "--format=", sha, "--")
+		showArgs := append(append([]string{}, gitDiffConfigArgs...), "show", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--format=", sha, "--")
+		diff, err = gitOutputCtx(ctx, showArgs...)
 		if err != nil {
 			return DiffResult{}, fmt.Errorf("git show %s: %w", sha, err)
 		}
@@ -215,9 +205,10 @@ func Snippet(content, path, lang, base string) (DiffResult, error) {
 
 		// git diff --no-index returns exit code 1 when files differ (expected).
 		// Only treat it as an error if the output is empty AND there's an error.
-		diff, err = gitOutput("diff", "--no-index",
+		snippetArgs := append(append([]string{}, gitDiffConfigArgs...), "diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--no-index",
 			filepath.Join(aDir, baseName),
 			filepath.Join(bDir, baseName))
+		diff, err = gitOutputCtx(context.Background(), snippetArgs...)
 		if err != nil && diff == "" {
 			return DiffResult{}, fmt.Errorf("git diff --no-index: %w", err)
 		}
@@ -272,8 +263,13 @@ func buildResult(ctx context.Context, diff, mode, rangeStr string, opts DiffOpti
 
 	truncated := 0
 	if opts.MaxDiffBytes > 0 && len(diff) > opts.MaxDiffBytes {
-		truncated = len(diff) - opts.MaxDiffBytes
-		diff = diff[:opts.MaxDiffBytes] + TruncationMarker
+		cut := opts.MaxDiffBytes
+		for cut > 0 && !utf8.RuneStart(diff[cut]) {
+			cut--
+		}
+		truncated = len(diff) - cut
+		diff = diff[:cut] + TruncationMarker
+		files = extractFiles(diff)
 	}
 
 	return DiffResult{
@@ -308,13 +304,11 @@ func withoutExcluded(files []string, excluded []Excluded) []string {
 func extractFiles(diff string) []string {
 	var files []string
 	seen := make(map[string]bool)
-	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+++ b/") {
-			f := strings.TrimPrefix(line, "+++ b/")
-			if !seen[f] {
-				seen[f] = true
-				files = append(files, f)
-			}
+	for _, sec := range diffutil.SplitSections(diff) {
+		f := diffutil.PathFromSection(sec)
+		if f != "" && !seen[f] {
+			seen[f] = true
+			files = append(files, f)
 		}
 	}
 	return files
@@ -362,25 +356,28 @@ func MatchesAny(path string, patterns []string) bool {
 const maxFileBytes = 1 << 20 // 1MB
 
 // WalkFiles returns all git-tracked, non-binary files matching the
-// include/exclude filters. Uses `git ls-files` for the file list and
-// detects binaries via `git diff --no-index --numstat /dev/null <file>`.
+// include/exclude filters. Uses `git ls-files -z` for the file list and
+// scans the first 512 bytes for null bytes to skip binary files.
 func WalkFiles(opts DiffOptions) ([]string, error) {
-	out, err := gitOutput("ls-files")
+	return walkTrackedFiles(context.Background(), opts, true)
+}
+
+func walkTrackedFiles(ctx context.Context, opts DiffOptions, filterBinary bool) ([]string, error) {
+	out, err := gitOutputCtx(ctx, "-c", "core.quotepath=false", "ls-files", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
+	dir := repoDir(ctx)
 
 	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		line = strings.TrimSpace(line)
+	for _, line := range strings.Split(out, "\x00") {
 		if line == "" {
 			continue
 		}
 		if !pathSelected(line, opts) {
 			continue
 		}
-		// Skip binary files
-		if isBinary(line) {
+		if filterBinary && isBinary(resolveRepoPath(dir, line)) {
 			continue
 		}
 		files = append(files, line)
@@ -388,6 +385,13 @@ func WalkFiles(opts DiffOptions) ([]string, error) {
 
 	sort.Strings(files)
 	return files, nil
+}
+
+func resolveRepoPath(dir, rel string) string {
+	if dir != "" {
+		return filepath.Join(dir, rel)
+	}
+	return rel
 }
 
 // isBinary detects binary files by scanning for null bytes in the first 512
@@ -409,6 +413,47 @@ func isBinary(path string) bool {
 	return bytes.IndexByte(buf[:n], 0) >= 0
 }
 
+// readSourceFile opens path once, rejects empty, binary, or oversized
+// (> maxFileBytes) files before loading the remainder into memory, and caps
+// the read with io.LimitReader.
+func readSourceFile(path string) ([]byte, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+
+	if info, err := f.Stat(); err == nil {
+		if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxFileBytes {
+			return nil, false
+		}
+	}
+
+	var head [512]byte
+	n, err := f.Read(head[:])
+	if n == 0 {
+		return nil, false
+	}
+	if bytes.IndexByte(head[:n], 0) >= 0 {
+		return nil, false
+	}
+	if err == io.EOF {
+		return append([]byte(nil), head[:n]...), true
+	}
+	if err != nil {
+		return nil, false
+	}
+
+	rest, err := io.ReadAll(io.LimitReader(f, int64(maxFileBytes-n+1)))
+	if err != nil || n+len(rest) > maxFileBytes {
+		return nil, false
+	}
+	data := make([]byte, n+len(rest))
+	copy(data, head[:n])
+	copy(data[n:], rest)
+	return data, true
+}
+
 // codebaseWorkers is the number of concurrent file-read goroutines used by
 // Codebase. Disk I/O is the bottleneck on most systems, so 16 concurrent
 // reads saturates SSDs without thrashing spinning-disk page caches.
@@ -427,10 +472,13 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 	if err != nil {
 		return DiffResult{}, err
 	}
-	files, err := WalkFiles(opts)
+	// Skip the sequential isBinary pre-scan: worker goroutines check the first
+	// 512 bytes of each file in parallel after reading it once.
+	files, err := walkTrackedFiles(ctx, opts, false)
 	if err != nil {
 		return DiffResult{}, err
 	}
+	dir := repoDir(ctx)
 	var excluded []Excluded
 	if !opts.NoAutoExclude {
 		kept := files[:0:0]
@@ -448,13 +496,17 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	type fileResult struct {
+		section   string
+		generated bool
+	}
+
 	sem := make(chan struct{}, codebaseWorkers)
-	// One buffered channel per file: each producer sends exactly once (section
-	// string or ""), so producers never block on send regardless of consumer
-	// progress.
-	chans := make([]chan string, len(files))
+	// One buffered channel per file: each producer sends exactly once, so
+	// producers never block on send regardless of consumer progress.
+	chans := make([]chan fileResult, len(files))
 	for i := range chans {
-		chans[i] = make(chan string, 1)
+		chans[i] = make(chan fileResult, 1)
 	}
 
 	launchDone := make(chan struct{})
@@ -469,7 +521,7 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 				// Budget exhausted. Goroutines for 0..i-1 fill their own
 				// channels; fill i..n-1 here so the consumer never deadlocks.
 				for j := i; j < len(files); j++ {
-					chans[j] <- ""
+					chans[j] <- fileResult{}
 				}
 				wg.Wait()
 				return
@@ -479,57 +531,24 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 				defer wg.Done()
 				defer func() { <-sem }()
 				if ctx.Err() != nil {
-					chans[i] <- ""
+					chans[i] <- fileResult{}
 					return
 				}
-				data, readErr := os.ReadFile(path)
-				if readErr != nil || len(data) > maxFileBytes {
-					chans[i] <- ""
+				data, ok := readSourceFile(resolveRepoPath(dir, path))
+				if !ok {
+					chans[i] <- fileResult{}
 					return
 				}
-				// Check for binary content using the already-read data (same
-				// heuristic as isBinary but without a second file open).
-				checkLen := len(data)
-				if checkLen > 512 {
-					checkLen = 512
+				// Check generated header directly on raw prefix bytes before
+				// formatting the section.
+				if !opts.NoAutoExclude {
+					headLen := min(len(data), 4096)
+					if isGenerated(string(data[:headLen])) {
+						chans[i] <- fileResult{generated: true}
+						return
+					}
 				}
-				if bytes.IndexByte(data[:checkLen], 0) >= 0 {
-					chans[i] <- ""
-					return
-				}
-				// Empty files have no lines and no diff content.
-				if len(data) == 0 {
-					chans[i] <- ""
-					return
-				}
-				// Split on newlines, then drop the trailing empty element that
-				// bytes.Split produces for newline-terminated files. This gives
-				// the correct line count for the hunk header without a TrimSuffix
-				// that would wrongly collapse single-newline files to 0 lines.
-				hasTrailingNewline := data[len(data)-1] == '\n'
-				lines := bytes.Split(data, []byte("\n"))
-				if hasTrailingNewline {
-					lines = lines[:len(lines)-1]
-				}
-				var b strings.Builder
-				b.Grow(len(data) + len(lines) + 128)
-				b.WriteString("diff --git a/")
-				b.WriteString(path)
-				b.WriteString(" b/")
-				b.WriteString(path)
-				b.WriteString("\nnew file mode 100644\n--- /dev/null\n+++ b/")
-				b.WriteString(path)
-				b.WriteByte('\n')
-				fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
-				for _, line := range lines {
-					b.WriteByte('+')
-					b.Write(line)
-					b.WriteByte('\n')
-				}
-				if !hasTrailingNewline {
-					b.WriteString("\\ No newline at end of file\n")
-				}
-				chans[i] <- b.String()
+				chans[i] <- fileResult{section: diffutil.FormatFileSection(path, data)}
 			}(i, path)
 		}
 		wg.Wait()
@@ -539,33 +558,39 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 	var combined strings.Builder
 	var includedFiles []string
 	totalBytes := 0
+	truncatedBytes := 0
 	for i, path := range files {
-		s := <-chans[i]
-		if s == "" {
+		r := <-chans[i]
+		if r.generated {
+			excluded = append(excluded, Excluded{Path: path, Reason: ReasonGenerated})
 			continue
 		}
-		if !opts.NoAutoExclude {
-			if head, _, ok := headFromDiff(s); ok && isGenerated(head) {
-				excluded = append(excluded, Excluded{Path: path, Reason: ReasonGenerated})
-				continue
-			}
+		if r.section == "" {
+			continue
 		}
-		if opts.MaxDiffBytes > 0 && totalBytes+len(s) > opts.MaxDiffBytes {
-			cancel() // abort remaining goroutines
+		if opts.MaxDiffBytes > 0 && totalBytes+len(r.section) > opts.MaxDiffBytes {
+			cancel() // abort remaining goroutines immediately
+			truncatedBytes += len(r.section)
+			for j := i + 1; j < len(files); j++ {
+				if info, err := os.Stat(resolveRepoPath(dir, files[j])); err == nil && info.Size() > 0 && info.Size() <= maxFileBytes {
+					truncatedBytes += int(info.Size())
+				}
+			}
 			break
 		}
-		combined.WriteString(s)
+		combined.WriteString(r.section)
 		includedFiles = append(includedFiles, path)
-		totalBytes += len(s)
+		totalBytes += len(r.section)
 	}
 	<-launchDone // wait for all goroutines before returning
 
 	return DiffResult{
-		Diff:     combined.String(),
-		Files:    includedFiles,
-		Mode:     "codebase",
-		Repo:     meta,
-		Excluded: excluded,
+		Diff:           combined.String(),
+		Files:          includedFiles,
+		Mode:           "codebase",
+		Repo:           meta,
+		TruncatedBytes: truncatedBytes,
+		Excluded:       excluded,
 	}, nil
 }
 
@@ -576,16 +601,27 @@ type CommitInfo struct {
 }
 
 // ListCommits returns commits in a revision range, oldest first.
-// If mergeBase is true, ".." is converted to "..." for merge-base comparison.
+// In git rev-list, A..B is already merge-base-relative (commits reachable from
+// B but not A), whereas A...B is symmetric difference; when the caller passes
+// a three-dot range, --right-only restricts the list to commits on the right
+// side so base-branch commits are not reviewed.
 func ListCommits(revRange string, mergeBase bool) ([]CommitInfo, error) {
-	listRange := revRange
-	if mergeBase && strings.Contains(revRange, "..") && !strings.Contains(revRange, "...") {
-		listRange = strings.Replace(revRange, "..", "...", 1)
+	return ListCommitsCtx(context.Background(), revRange, mergeBase)
+}
+
+// ListCommitsCtx returns commits in a revision range, oldest first, respecting
+// ctx cancellation and WithRepo settings.
+func ListCommitsCtx(ctx context.Context, revRange string, mergeBase bool) ([]CommitInfo, error) {
+	_ = mergeBase // rev-list A..B already excludes commits reachable from A (the merge-base).
+	args := []string{"rev-list", "--reverse", "--format=%s"}
+	if strings.Contains(revRange, "...") {
+		args = append(args, "--right-only")
 	}
+	args = append(args, revRange)
 
 	// Use --format to get SHA and subject in a single git call.
 	// Output format: "commit <sha>\n<subject>\n" per commit.
-	out, err := gitOutput("rev-list", "--reverse", "--format=%s", listRange)
+	out, err := gitOutputCtx(ctx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("git rev-list %s: %w", revRange, err)
 	}
@@ -616,18 +652,6 @@ func ListCommits(revRange string, mergeBase bool) ([]CommitInfo, error) {
 	return commits, nil
 }
 
-func gitOutput(args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	out, err := cmd.Output()
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return string(out), fmt.Errorf("%s: %s", err, string(exitErr.Stderr))
-		}
-		return "", err
-	}
-	return string(out), nil
-}
-
 type repoKey struct{}
 
 type repoSettings struct {
@@ -649,6 +673,11 @@ func WithRepo(ctx context.Context, dir string, env []string) context.Context {
 func Env(ctx context.Context) []string {
 	s, _ := ctx.Value(repoKey{}).(repoSettings)
 	return s.env
+}
+
+func repoDir(ctx context.Context) string {
+	s, _ := ctx.Value(repoKey{}).(repoSettings)
+	return s.dir
 }
 
 // applyRepo gives cmd the directory and environment WithRepo set on ctx; a

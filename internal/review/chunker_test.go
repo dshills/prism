@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -168,22 +169,19 @@ func TestSplitIntoChunks_OversizedFileAlone(t *testing.T) {
 	}
 }
 
-func TestOtherPartsNote(t *testing.T) {
+func TestReviewInventoryNote(t *testing.T) {
 	chunks := []Chunk{
 		{Files: []string{"service/report.go"}},
 		{Files: []string{"cmd/server/main.go", "handler/inbreeding.go"}},
 	}
-	if note := otherPartsNote(chunks[:1], 0); note != "" {
+	if note := reviewInventoryNote(chunks[:1]); note != "" {
 		t.Errorf("single chunk: note = %q, want none", note)
 	}
-	note := otherPartsNote(chunks, 0)
-	for _, want := range []string{"split into 2 parts and this is part 1", "- cmd/server/main.go", "- handler/inbreeding.go", "do not report something as missing"} {
+	note := reviewInventoryNote(chunks)
+	for _, want := range []string{"split into 2 parts", "- service/report.go", "- cmd/server/main.go", "- handler/inbreeding.go", "do not report something as missing"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note lacks %q:\n%s", want, note)
 		}
-	}
-	if strings.Contains(note, "service/report.go") {
-		t.Errorf("note lists the part's own file:\n%s", note)
 	}
 
 	// Past maxListedFiles, counted by directory.
@@ -191,8 +189,8 @@ func TestOtherPartsNote(t *testing.T) {
 	for i := range maxListedFiles + 5 {
 		many[1].Files = append(many[1].Files, fmt.Sprintf("internal/d%d/f%d.go", i%3, i), fmt.Sprintf("top%d.go", i))
 	}
-	note = otherPartsNote(many, 0)
-	for _, want := range []string{"- (repository root): 35 files\n", "- internal/d0/: 12 files\n", "- internal/d2/: 11 files\n"} {
+	note = reviewInventoryNote(many)
+	for _, want := range []string{"- (repository root): 36 files\n", "- internal/d0/: 12 files\n", "- internal/d2/: 11 files\n"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note lacks %q:\n%s", want, note)
 		}
@@ -206,52 +204,168 @@ func TestOtherPartsNote(t *testing.T) {
 	for i := range maxContextFiles + 7 {
 		dirs[1].Files = append(dirs[1].Files, fmt.Sprintf("p%04d/f.go", i))
 	}
-	note = otherPartsNote(dirs, 0)
-	if strings.Count(note, "\n- p") != maxContextFiles || !strings.Contains(note, "...and 7 more directories") {
-		t.Errorf("cap not applied: %d listed", strings.Count(note, "\n- p"))
+	note = reviewInventoryNote(dirs)
+	if strings.Count(note, "\n- ") != maxContextFiles+1 || !strings.Contains(note, "...and 8 more directories") {
+		t.Errorf("cap not applied: %d listed\n%s", strings.Count(note, "\n- "), note)
 	}
 }
 
-// promptRecorder is a concurrency-safe provider that records each user prompt.
+// promptRecorder is a concurrency-safe provider that records each request.
 type promptRecorder struct {
 	mu      sync.Mutex
+	sys     []string
 	prompts []string
 }
 
 func (p *promptRecorder) Review(_ context.Context, req providers.ReviewRequest) (providers.ReviewResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.sys = append(p.sys, req.SystemPrompt)
 	p.prompts = append(p.prompts, req.UserPrompt)
 	return providers.ReviewResponse{Content: "[]"}, nil
 }
 
 func (p *promptRecorder) Name() string { return "mock" }
 
-// Every chunk's prompt carries the other parts' files, for the default and for
-// a custom (codebase) builder alike.
-func TestRunChunked_PromptsListOtherParts(t *testing.T) {
+// Every chunk in a multi-chunk review shares an identical SystemPrompt
+// containing the union of language guidance, while each chunk's UserPrompt
+// carries the untrusted file inventory and its part number.
+func TestRunChunked_SharedSystemPromptAndInventory(t *testing.T) {
+	chunks := []Chunk{
+		{Index: 0, Diff: "diff a", Files: []string{"a.go"}},
+		{Index: 1, Diff: "diff b", Files: []string{"b.py"}},
+		{Index: 2, Diff: "diff c", Files: []string{"c.rs"}},
+	}
+	rec := &promptRecorder{}
+	if _, _, err := RunChunkedWithOptions(context.Background(), chunks, rec, config.Default(), nil, ChunkOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.sys) != 3 || len(rec.prompts) != 3 {
+		t.Fatalf("got %d sys / %d user prompts, want 3", len(rec.sys), len(rec.prompts))
+	}
+	if rec.sys[0] != rec.sys[1] || rec.sys[1] != rec.sys[2] {
+		t.Errorf("SystemPrompt differed across chunks:\n0: %s\n1: %s\n2: %s", rec.sys[0], rec.sys[1], rec.sys[2])
+	}
+	for _, want := range []string{"\nGo:\n", "\nPython:\n", "\nRust:\n"} {
+		if !strings.Contains(rec.sys[0], want) {
+			t.Errorf("shared SystemPrompt lacks %q", want)
+		}
+	}
+	// Untrusted file paths stay out of SystemPrompt and live in UserPrompt.
+	if strings.Contains(rec.sys[0], "- a.go") || strings.Contains(rec.sys[0], "- b.py") {
+		t.Errorf("untrusted repository paths should not be placed in SystemPrompt:\n%s", rec.sys[0])
+	}
+	partsSeen := map[string]bool{}
+	for _, p := range rec.prompts {
+		for _, want := range []string{"- a.go", "- b.py", "- c.rs"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("UserPrompt lacks %q:\n%s", want, p)
+			}
+		}
+		for _, part := range []string{"This is part 1 of 3.", "This is part 2 of 3.", "This is part 3 of 3."} {
+			if strings.Contains(p, part) {
+				partsSeen[part] = true
+			}
+		}
+	}
+	if len(partsSeen) != 3 {
+		t.Errorf("expected all 3 part notes, saw %v", partsSeen)
+	}
+}
+
+// A custom builder keeps its diff-dependent SystemPrompt per chunk unless it
+// opts into SharedSystemPrompt, while still receiving the shared file inventory.
+func TestRunChunked_CustomBuilderGetsInventory(t *testing.T) {
 	chunks := []Chunk{
 		{Index: 0, Diff: "diff a", Files: []string{"a.go"}},
 		{Index: 1, Diff: "diff b", Files: []string{"b.go"}},
 	}
 	rec := &promptRecorder{}
 	builder := func(chunkDiff string, _ []string, _ config.Config, _ *Rules) (string, string) {
-		return "sys", "review " + chunkDiff
+		return "sys " + chunkDiff, "review " + chunkDiff
 	}
 	if _, _, err := RunChunkedWithOptions(context.Background(), chunks, rec, config.Default(), nil, ChunkOptions{Builder: builder}); err != nil {
 		t.Fatal(err)
 	}
-	if len(rec.prompts) != 2 {
-		t.Fatalf("got %d prompts, want 2", len(rec.prompts))
+	if len(rec.sys) != 2 {
+		t.Fatalf("got %d calls, want 2", len(rec.sys))
 	}
-	for _, p := range rec.prompts {
-		mine, other := "a.go", "b.go"
-		if strings.HasPrefix(p, "review diff b") {
-			mine, other = other, mine
+	joinedSys := strings.Join(rec.sys, "|")
+	if !strings.Contains(joinedSys, "sys diff a") || !strings.Contains(joinedSys, "sys diff b") {
+		t.Errorf("custom builder's diff-dependent SystemPrompt was lost: %v", rec.sys)
+	}
+	if !strings.Contains(rec.prompts[0], "- a.go") || !strings.Contains(rec.prompts[0], "- b.go") {
+		t.Errorf("UserPrompt should list all files:\n%s", rec.prompts[0])
+	}
+}
+
+func TestRepairEffortAndSplitNote(t *testing.T) {
+	if got := repairEffort("high"); got != "low" {
+		t.Errorf("repairEffort(high) = %q, want low", got)
+	}
+	if got := repairEffort("xhigh"); got != "low" {
+		t.Errorf("repairEffort(xhigh) = %q, want low", got)
+	}
+	if got := repairEffort(""); got != "" {
+		t.Errorf("repairEffort('') = %q, want ''", got)
+	}
+	if got := splitNote(nil, []string{"a.go"}); got != "" {
+		t.Errorf("empty splitOther should return empty note, got %q", got)
+	}
+	other := appendUniqueStrings([]string{"a.go", "b.go"}, []string{"b.go", "c.go"})
+	note := splitNote(other, []string{"c.go"})
+	if strings.Count(note, "This input was split") != 1 {
+		t.Errorf("splitNote boilerplate repeated:\n%s", note)
+	}
+	if !strings.Contains(note, "- a.go\n") || !strings.Contains(note, "- b.go\n") || !strings.Contains(note, "- other hunks of c.go\n") {
+		t.Errorf("unexpected splitNote:\n%s", note)
+	}
+}
+
+// Cancelling the context while chunks are queued behind concurrency=1 must
+// mark unattempted chunks with ctx.Err() via the cancelable semaphore.
+type cancelAfterFirstReviewer struct {
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (c *cancelAfterFirstReviewer) Review(ctx context.Context, _ providers.ReviewRequest) (providers.ReviewResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return providers.ReviewResponse{}, err
+	}
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	c.cancel()
+	return providers.ReviewResponse{Content: "[]"}, nil
+}
+
+func (c *cancelAfterFirstReviewer) Name() string { return "mock" }
+
+func TestReviewChunks_CancelMarksQueuedChunks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rev := &cancelAfterFirstReviewer{cancel: cancel}
+	chunks := []Chunk{
+		{Index: 0, Diff: "diff a", Files: []string{"a.go"}},
+		{Index: 1, Diff: "diff b", Files: []string{"b.go"}},
+		{Index: 2, Diff: "diff c", Files: []string{"c.go"}},
+	}
+	cfg := config.Default()
+	cfg.MaxConcurrency = 1
+	run := reviewChunks(ctx, chunks, nil, rev, cfg, nil, defaultPromptBuilder, defaultSharedSystemPrompt)
+	canceled := 0
+	for _, err := range run.errs {
+		if errors.Is(err, context.Canceled) {
+			canceled++
 		}
-		if !strings.Contains(p, "- "+other) || strings.Contains(p, "- "+mine) {
-			t.Errorf("prompt should list %s and not %s:\n%s", other, mine, p)
-		}
+	}
+	if canceled < 2 {
+		t.Errorf("expected at least 2 canceled chunks, got %d (errs=%v)", canceled, run.errs)
+	}
+	if err := firstError(run.errs); !errors.Is(err, context.Canceled) {
+		t.Errorf("firstError = %v, want context.Canceled", err)
 	}
 }
 

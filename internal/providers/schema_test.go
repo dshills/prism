@@ -132,7 +132,7 @@ func TestOpenAI_SchemaRefusedFallsBack(t *testing.T) {
 		}
 		openaiAnswer(w, "[]")
 	})
-	o := &Ollama{model: "llama3", baseURL: srv.URL, client: srv.Client()}
+	o := &OpenAI{name: "ollama", model: "llama3", baseURL: srv.URL, client: srv.Client()}
 
 	for range 2 {
 		resp, err := o.Review(context.Background(), ReviewRequest{UserPrompt: "x", Output: testOutput})

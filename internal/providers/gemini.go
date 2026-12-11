@@ -1,13 +1,12 @@
 package providers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -35,7 +34,7 @@ func NewGemini(model string) (*Gemini, error) {
 	return &Gemini{
 		apiKey: key,
 		model:  model,
-		client: &http.Client{Timeout: 120 * time.Second},
+		client: newHTTPClient(300 * time.Second),
 	}, nil
 }
 
@@ -81,7 +80,7 @@ func (g *Gemini) review(ctx context.Context, req ReviewRequest, structured, with
 		body.GenerationConfig.ResponseSchema = req.Output.Schema.geminiSchema()
 	}
 	if withEffort {
-		body.GenerationConfig.ThinkingConfig = &geminiThinkingConfig{ThinkingLevel: req.Effort}
+		body.GenerationConfig.ThinkingConfig = geminiThinkingFor(g.model, req.Effort, body.GenerationConfig.MaxOutputTokens)
 	}
 
 	payload, err := json.Marshal(body)
@@ -89,91 +88,56 @@ func (g *Gemini) review(ctx context.Context, req ReviewRequest, structured, with
 		return ReviewResponse{}, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	var (
-		resp ReviewResponse
-		cost spent
-	)
-	err = retryWithBackoff(ctx, 3, func() error {
-		httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
-		if err != nil {
-			return fmt.Errorf("creating request: %w", err)
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("x-goog-api-key", g.apiKey)
-
-		httpResp, err := g.client.Do(httpReq)
-		if err != nil {
-			cost.lost(err)
-			return fmt.Errorf("sending request: %w", err)
-		}
-		defer func() { _ = httpResp.Body.Close() }()
-
-		respBody, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			if httpResp.StatusCode == http.StatusOK {
-				cost.unread() // answered, and billed, before the connection dropped
+	headers := map[string]string{"x-goog-api-key": g.apiKey}
+	return doJSONRequest(ctx, g.client, url, headers, payload, g.Name(), g.model,
+		func(respBody []byte, resp *ReviewResponse, cost *spent) error {
+			var result geminiResponse
+			if err := json.Unmarshal(respBody, &result); err != nil {
+				cost.unread()
+				return &brokenResponse{msg: "parsing response", err: err}
 			}
-			return fmt.Errorf("reading response: %w", err)
-		}
 
-		if httpResp.StatusCode == 429 {
-			return newRateLimitError(httpResp.Header)
-		}
-		if httpResp.StatusCode == 401 || httpResp.StatusCode == 403 {
-			return &authError{message: string(respBody)}
-		}
-		if httpResp.StatusCode >= 500 {
-			return newServerError(httpResp.StatusCode, httpResp.Header, string(respBody))
-		}
-		if httpResp.StatusCode != 200 {
-			return &requestError{status: httpResp.StatusCode, body: string(respBody)}
-		}
-
-		var result geminiResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			cost.unread()
-			return &brokenResponse{msg: "parsing response", err: err}
-		}
-
-		// Recorded before any check, so a cut-off answer reports its tokens.
-		resp = ReviewResponse{Provider: g.Name(), Model: g.model, Usage: result.UsageMetadata.usage()}
-		cost.answered(resp.Usage)
-		if len(result.Candidates) > 0 && result.Candidates[0].FinishReason == "MAX_TOKENS" {
-			return &truncatedError{maxTokens: body.GenerationConfig.MaxOutputTokens}
-		}
-		// A blocked prompt, and a stop other than STOP (SAFETY, RECITATION,
-		// ...), are answers Gemini withheld: asking again gets the same.
-		if len(result.Candidates) == 0 {
-			if r := result.PromptFeedback.BlockReason; r != "" {
-				return fmt.Errorf("no content in response (prompt blocked: %s)", r)
+			// Recorded before any check, so a cut-off answer reports its tokens.
+			*resp = ReviewResponse{Provider: g.Name(), Model: g.model, Usage: result.UsageMetadata.usage()}
+			cost.answered(resp.Usage)
+			if len(result.Candidates) > 0 && result.Candidates[0].FinishReason == "MAX_TOKENS" {
+				return &truncatedError{maxTokens: body.GenerationConfig.MaxOutputTokens}
 			}
-			return &brokenResponse{msg: "no content in response"}
-		}
-		normal := result.Candidates[0].FinishReason == "" || result.Candidates[0].FinishReason == "STOP"
-		if len(result.Candidates[0].Content.Parts) == 0 {
-			if !normal {
-				return fmt.Errorf("no content in response (finish reason %q)", result.Candidates[0].FinishReason)
+			// A blocked prompt, and a stop other than STOP (SAFETY, RECITATION,
+			// ...), are answers Gemini withheld: asking again gets the same.
+			if len(result.Candidates) == 0 {
+				if r := result.PromptFeedback.BlockReason; r != "" {
+					return fmt.Errorf("no content in response (prompt blocked: %s)", r)
+				}
+				return &brokenResponse{msg: "no content in response"}
 			}
-			return &brokenResponse{msg: "no content in response"}
-		}
-
-		var content string
-		for _, part := range result.Candidates[0].Content.Parts {
-			content += part.Text
-		}
-		if content == "" {
-			if !normal {
-				return fmt.Errorf("empty text content in API response (finish reason %q)", result.Candidates[0].FinishReason)
+			normal := result.Candidates[0].FinishReason == "" || result.Candidates[0].FinishReason == "STOP"
+			if len(result.Candidates[0].Content.Parts) == 0 {
+				if !normal {
+					return fmt.Errorf("no content in response (finish reason %q)", result.Candidates[0].FinishReason)
+				}
+				return &brokenResponse{msg: "no content in response"}
 			}
-			return &brokenResponse{msg: "empty text content in API response"}
-		}
 
-		resp.Content = content
-		resp.TokensUsed = result.UsageMetadata.TotalTokenCount
-		return nil
-	})
-	cost.into(&resp)
-	return resp, err
+			var content strings.Builder
+			for _, part := range result.Candidates[0].Content.Parts {
+				if part.Thought {
+					continue
+				}
+				content.WriteString(part.Text)
+			}
+			text := content.String()
+			if text == "" {
+				if !normal {
+					return fmt.Errorf("empty text content in API response (finish reason %q)", result.Candidates[0].FinishReason)
+				}
+				return &brokenResponse{msg: "empty text content in API response"}
+			}
+
+			resp.Content = text
+			resp.TokensUsed = result.UsageMetadata.TotalTokenCount
+			return nil
+		})
 }
 
 type geminiRequest struct {
@@ -188,7 +152,8 @@ type geminiContent struct {
 }
 
 type geminiPart struct {
-	Text string `json:"text"`
+	Text    string `json:"text"`
+	Thought bool   `json:"thought,omitempty"`
 }
 
 type geminiGenConfig struct {
@@ -200,10 +165,47 @@ type geminiGenConfig struct {
 	ThinkingConfig *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
-// geminiThinkingConfig sets how much a thinking model thinks. Models that
-// take a token budget instead (Gemini 2.5) refuse a level.
+// geminiThinkingConfig sets how much a thinking model thinks. Gemini 2.5
+// models take a token budget (thinkingBudget) and refuse thinkingLevel, while
+// Gemini 3+ models take thinkingLevel.
 type geminiThinkingConfig struct {
-	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	ThinkingBudget *int   `json:"thinkingBudget,omitempty"`
+}
+
+// geminiThinkingFor builds the thinkingConfig appropriate for model and effort.
+// On Gemini 2.5, thinking tokens count against maxOutputTokens, so any positive
+// budget is capped to at most half of maxOutputTokens to reserve room for the
+// visible response.
+func geminiThinkingFor(model, effort string, maxOutputTokens int) *geminiThinkingConfig {
+	if strings.Contains(strings.ToLower(model), "gemini-2.5") {
+		if budget, ok := gemini25ThinkingBudget(effort); ok {
+			if budget > 0 && maxOutputTokens > 0 {
+				budget = min(budget, maxOutputTokens/2)
+			}
+			return &geminiThinkingConfig{ThinkingBudget: &budget}
+		}
+	}
+	return &geminiThinkingConfig{ThinkingLevel: effort}
+}
+
+func gemini25ThinkingBudget(effort string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "none":
+		return 0, true
+	case "minimal":
+		return 512, true
+	case "low":
+		return 1024, true
+	case "medium":
+		return 4096, true
+	case "high":
+		return 8192, true
+	case "xhigh", "max":
+		return 16384, true
+	default:
+		return 0, false
+	}
 }
 
 type geminiResponse struct {

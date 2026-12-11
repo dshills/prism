@@ -27,7 +27,7 @@ Rules:
 6. Rate your confidence from 0.0 to 1.0.
 7. Categorize each finding as one of: bug, security, performance, correctness, style, maintainability, testing, docs.
 
-You MUST respond with ONLY a JSON array of findings. No markdown, no explanation, no preamble. Just the JSON array. When you are given a tool or a response format for the findings, report them with it instead, using the same fields.
+You MUST report findings using the provided structured output schema. If no schema/tool is provided, respond with ONLY a JSON array of findings (no markdown, no explanation, no preamble), or [] if there are no issues.
 
 Each finding must have this exact structure:
 {
@@ -35,7 +35,7 @@ Each finding must have this exact structure:
   "category": "bug|security|performance|correctness|style|maintainability|testing|docs",
   "title": "Short descriptive title",
   "message": "What is wrong and why it matters",
-  "suggestion": "How to fix it, with code if helpful",
+  "suggestion": "How to fix it (1 short sentence when fix is populated; do not repeat fix.after)",
   "confidence": 0.0-1.0,
   "path": "relative/file/path",
   "startLine": 1,
@@ -47,9 +47,9 @@ Each finding must have this exact structure:
 
 "evidence" is checked against the input: a finding whose quoted code does not appear in the file it names is discarded, so copy the code exactly rather than paraphrasing it.
 
-"fix" is a replacement an agent applies as written: "before" must be copied exactly from the file, whitespace and indentation included, and must occur only once in it, or the fix is dropped (the finding is kept). Include enough surrounding code to make "before" unique. When the fix is not a direct replacement of code shown in the input, set "before" and "after" to "".
+"fix" is a replacement an agent applies as written: "before" must be copied exactly from the file, whitespace and indentation included, and must occur only once in it, or the fix is dropped (the finding is kept). Include enough surrounding code to make "before" unique. When the fix is not a direct replacement of code shown in the input, set "before" and "after" to "". Leave "tags" empty unless a specific tag adds signal.
 
-If there are no issues, respond with an empty array: []`
+If there are no issues, return an empty list: []`
 
 // BuildUserPrompt constructs the user prompt from diff content and options.
 func BuildUserPrompt(diff string, files []string, maxFindings int, failOn string) string {
@@ -114,7 +114,7 @@ Rules:
 5. Rate your confidence from 0.0 to 1.0.
 6. Categorize each finding as one of: bug, security, performance, correctness, style, maintainability, testing, docs.
 
-You MUST respond with ONLY a JSON array of findings. No markdown, no explanation, no preamble. Just the JSON array. When you are given a tool or a response format for the findings, report them with it instead, using the same fields.
+You MUST report findings using the provided structured output schema. If no schema/tool is provided, respond with ONLY a JSON array of findings (no markdown, no explanation, no preamble), or [] if there are no issues.
 
 Each finding must have this exact structure:
 {
@@ -122,7 +122,7 @@ Each finding must have this exact structure:
   "category": "bug|security|performance|correctness|style|maintainability|testing|docs",
   "title": "Short descriptive title",
   "message": "What is wrong and why it matters",
-  "suggestion": "How to fix it, with code if helpful",
+  "suggestion": "How to fix it (1 short sentence when fix is populated; do not repeat fix.after)",
   "confidence": 0.0-1.0,
   "path": "relative/file/path",
   "startLine": 1,
@@ -134,9 +134,9 @@ Each finding must have this exact structure:
 
 "evidence" is checked against the input: a finding whose quoted code does not appear in the file it names is discarded, so copy the code exactly rather than paraphrasing it.
 
-"fix" is a replacement an agent applies as written: "before" must be copied exactly from the file, whitespace and indentation included, and must occur only once in it, or the fix is dropped (the finding is kept). Include enough surrounding code to make "before" unique. When the fix is not a direct replacement of code shown in the input, set "before" and "after" to "".
+"fix" is a replacement an agent applies as written: "before" must be copied exactly from the file, whitespace and indentation included, and must occur only once in it, or the fix is dropped (the finding is kept). Include enough surrounding code to make "before" unique. When the fix is not a direct replacement of code shown in the input, set "before" and "after" to "". Leave "tags" empty unless a specific tag adds signal.
 
-If there are no issues, respond with an empty array: []`
+If there are no issues, return an empty list: []`
 
 // CodebaseSystemPrompt returns the system prompt for codebase review.
 func CodebaseSystemPrompt() string {
@@ -193,38 +193,50 @@ func writeSeverityLines(b *bytes.Buffer, failOn, minSeverity string) {
 	}
 }
 
-// extLang maps file extension → language name. Keyed by exact extension so
-// filepath.Ext gives O(1) lookup per file instead of iterating all entries.
+// extLang maps lowercased file extension -> language name. Keyed by exact
+// extension so filepath.Ext gives O(1) lookup per file and stays aligned with
+// langGuides in langguide.go.
 var extLang = map[string]string{
-	".go":    "Go",
-	".py":    "Python",
-	".js":    "JavaScript",
-	".ts":    "TypeScript",
-	".tsx":   "TypeScript/React",
-	".jsx":   "JavaScript/React",
-	".rs":    "Rust",
-	".java":  "Java",
-	".rb":    "Ruby",
-	".cpp":   "C++",
-	".c":     "C",
-	".h":     "C/C++",
-	".cs":    "C#",
-	".php":   "PHP",
+	".go":   "Go",
+	".py":   "Python",
+	".pyi":  "Python",
+	".js":   "JavaScript",
+	".mjs":  "JavaScript",
+	".cjs":  "JavaScript",
+	".ts":   "TypeScript",
+	".mts":  "TypeScript",
+	".cts":  "TypeScript",
+	".tsx":  "TypeScript/React",
+	".jsx":  "JavaScript/React",
+	".rs":   "Rust",
+	".java": "Java",
+	".rb":   "Ruby",
+	".cc":   "C++",
+	".cpp":  "C++",
+	".cxx":  "C++",
+	".hpp":  "C++",
+	".hh":   "C++",
+	".c":    "C",
+	".h":    "C/C++",
+	".cs":   "C#",
+	".php":  "PHP",
 	".swift": "Swift",
-	".kt":    "Kotlin",
-	".sql":   "SQL",
-	".sh":    "Shell",
-	".yaml":  "YAML",
-	".yml":   "YAML",
-	".json":  "JSON",
-	".tf":    "Terraform",
+	".kt":   "Kotlin",
+	".kts":  "Kotlin",
+	".sql":  "SQL",
+	".sh":   "Shell",
+	".bash": "Shell",
+	".yaml": "YAML",
+	".yml":  "YAML",
+	".json": "JSON",
+	".tf":   "Terraform",
 }
 
 func detectLanguages(files []string) []string {
 	seen := make(map[string]bool)
 	var langs []string
 	for _, f := range files {
-		if lang, ok := extLang[filepath.Ext(f)]; ok && !seen[lang] {
+		if lang, ok := extLang[strings.ToLower(filepath.Ext(f))]; ok && !seen[lang] {
 			seen[lang] = true
 			langs = append(langs, lang)
 		}

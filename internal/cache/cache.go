@@ -30,21 +30,101 @@ func New(enabled bool, dir string, ttlSeconds int) (*Cache, error) {
 	if !enabled {
 		return &Cache{enabled: false}, nil
 	}
-	if dir == "" {
+	isDefaultDir := dir == ""
+	if isDefaultDir {
 		d, err := defaultCacheDir()
 		if err != nil {
 			return nil, err
 		}
 		dir = d
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating cache directory: %w", err)
+	}
+	if isDefaultDir {
+		if err := hardenCacheDir(dir); err != nil {
+			return nil, fmt.Errorf("securing cache directory: %w", err)
+		}
 	}
 	return &Cache{
 		dir:        dir,
 		ttlSeconds: ttlSeconds,
 		enabled:    true,
 	}, nil
+}
+
+// hardenCacheDir ensures prism's default cache directory is a real directory
+// (not a symlink) with owner-only permissions (0700). When migrating a
+// previously permissive directory, it tightens existing regular .json cache
+// entries to 0600 using descriptor-based operations that never follow symlinks.
+func hardenCacheDir(dir string) error {
+	linfo, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+		return fmt.Errorf("cache path %q is not a regular directory", dir)
+	}
+	df, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = df.Close() }()
+	finfo, err := df.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(linfo, finfo) || !finfo.IsDir() {
+		return fmt.Errorf("cache path %q changed while opening", dir)
+	}
+	if finfo.Mode().Perm()&0o077 == 0 {
+		// Directory is already owner-only; no migration scan needed.
+		return nil
+	}
+	if err := df.Chmod(0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	rinfo, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(finfo, rinfo) {
+		return fmt.Errorf("cache path %q changed while opening root", dir)
+	}
+	entries, err := df.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".json" || !e.Type().IsRegular() {
+			continue
+		}
+		ef, err := root.Open(e.Name())
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		einfo, statErr := ef.Stat()
+		if statErr != nil {
+			_ = ef.Close()
+			return statErr
+		}
+		if einfo.Mode().IsRegular() && einfo.Mode().Perm()&0o077 != 0 {
+			if chmodErr := ef.Chmod(0o600); chmodErr != nil {
+				_ = ef.Close()
+				return chmodErr
+			}
+		}
+		_ = ef.Close()
+	}
+	return nil
 }
 
 // Get retrieves a cached entry by key. Returns ("", false) on miss.
@@ -69,13 +149,14 @@ func (c *Cache) Get(key string) (string, bool) {
 	return entry.Response, true
 }
 
-// Put stores a response in the cache.
+// Put stores a response in the cache atomically with owner-only permissions.
 func (c *Cache) Put(key, response string) error {
 	if !c.enabled {
 		return nil
 	}
+	hashed := HashKey(key)
 	entry := Entry{
-		Key:       HashKey(key),
+		Key:       hashed,
 		Response:  response,
 		CreatedAt: time.Now(),
 		TTL:       c.ttlSeconds,
@@ -84,7 +165,34 @@ func (c *Cache) Put(key, response string) error {
 	if err != nil {
 		return fmt.Errorf("marshaling cache entry: %w", err)
 	}
-	return os.WriteFile(c.entryPath(key), data, 0o644)
+	dst := filepath.Join(c.dir, hashed+".json")
+	tmp, err := os.CreateTemp(c.dir, ".prism-cache-*.tmp")
+	if err != nil {
+		return fmt.Errorf("creating temp cache file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod cache entry: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing cache entry: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("closing cache entry: %w", err)
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return fmt.Errorf("committing cache entry: %w", err)
+	}
+	cleanup = false
+	return nil
 }
 
 // Clear removes all cache entries.
@@ -99,15 +207,15 @@ func (c *Cache) Clear() error {
 		}
 		return fmt.Errorf("reading cache directory: %w", err)
 	}
-	var removed int
+	var firstErr error
 	for _, e := range entries {
 		if filepath.Ext(e.Name()) == ".json" {
-			if err := os.Remove(filepath.Join(c.dir, e.Name())); err == nil {
-				removed++
+			if err := os.Remove(filepath.Join(c.dir, e.Name())); err != nil && !os.IsNotExist(err) && firstErr == nil {
+				firstErr = err
 			}
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // Stats returns cache statistics.
@@ -142,6 +250,9 @@ func (c *Cache) GetStats() (Stats, error) {
 		stats.Entries++
 		stats.TotalBytes += info.Size()
 
+		if c.ttlSeconds <= 0 {
+			continue
+		}
 		// Check if expired
 		path := filepath.Join(c.dir, e.Name())
 		data, err := os.ReadFile(path)
@@ -152,7 +263,7 @@ func (c *Cache) GetStats() (Stats, error) {
 		if err := json.Unmarshal(data, &entry); err != nil {
 			continue
 		}
-		if c.ttlSeconds > 0 && time.Since(entry.CreatedAt) > time.Duration(c.ttlSeconds)*time.Second {
+		if time.Since(entry.CreatedAt) > time.Duration(c.ttlSeconds)*time.Second {
 			stats.Expired++
 		}
 	}

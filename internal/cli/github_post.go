@@ -158,8 +158,5 @@ func init() {
 	githubPostCmd.Flags().StringVar(&flagPostReport, "report", "", "Report to post: a prism JSON report or a SARIF log prism wrote")
 	githubPostCmd.Flags().StringVar(&flagPostIDs, "ids", "", "Post only these finding IDs (comma-separated)")
 	githubPostCmd.Flags().StringVar(&flagPostSkip, "skip-ids", "", "Leave these finding IDs out (comma-separated)")
-	githubPostCmd.Flags().StringVar(&flagGHOwner, "owner", "", "GitHub repository owner (auto-detected if omitted)")
-	githubPostCmd.Flags().StringVar(&flagGHRepo, "repo", "", "GitHub repository name (auto-detected if omitted)")
-	githubPostCmd.Flags().BoolVar(&flagGHDryRun, "dry-run", false, "Print the review that would be posted instead of posting it")
 	githubCmd.AddCommand(githubPostCmd)
 }

@@ -28,7 +28,8 @@ const (
 	maxConfirmContext = 12000
 	// confirmVersion is part of a cached verdict's key: a change to the
 	// prompt or its parsing must not replay verdicts given to the old one.
-	confirmVersion = 1
+	// 2: place shared code block before the variable finding for prefix caching.
+	confirmVersion = 2
 )
 
 const confirmSystemPrompt = `You are a senior engineer checking one finding from an automated code review before it blocks a change.
@@ -96,16 +97,13 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	if err != nil {
 		return nil, nil, fmt.Errorf("confirmBlocking: creating provider: %w", err)
 	}
-	rc, cerr := cache.New(cfg.Cache.Enabled, cfg.Cache.Dir, cfg.Cache.TTLSeconds)
+	rc, cerr := cache.New(cfg.CacheEnabled(), cfg.Cache.Dir, cfg.Cache.TTLSeconds)
 	if cerr != nil {
 		rc, _ = cache.New(false, "", 0)
 	}
 
 	// The model is shown what the reviewer was: the redacted diff.
-	text := diff.Diff
-	if cfg.Privacy.RedactSecrets {
-		text = redact.Secrets(text)
-	}
+	text, _, _, _ := redactDiff(diff.Diff, diff.Files, cfg)
 	sections := map[string]string{}
 	for _, s := range diffutil.SplitSections(text) {
 		sections[diffutil.PathFromSection(s)] += s
@@ -127,19 +125,20 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	results := make([]result, len(blocking))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, confirmConcurrency)
+	shared := throttleFrom(ctx)
+	maxOut := confirmMaxTokens(cfg.ReasoningEffort)
 	for n, i := range blocking {
 		wg.Add(1)
 		go func(n int, f Finding) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			user, located := confirmPrompt(f, sections[findingPath(f)])
+			user, code, located := confirmPrompt(f, sections[findingPath(f)])
 			if !located {
 				results[n] = result{unlocated: true}
 				return
 			}
-			if cfg.Privacy.RedactSecrets {
+			if cfg.ShouldRedactSecrets() {
 				user = redact.Secrets(user) // the finding's own text too
+				code = redact.Secrets(code)
 			}
 			key := cache.BuildCacheKey(providerName, model,
 				fmt.Sprintf("confirm=%d,effort=%s\n%s\x00%s", confirmVersion, cfg.ReasoningEffort, confirmSystemPrompt, user))
@@ -149,12 +148,31 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 					return
 				}
 			}
+			// Only acquire provider concurrency slots on cache misses.
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if shared != nil {
+				if !shared.acquire(ctx) {
+					return
+				}
+				defer shared.release()
+			}
+			if shared != nil && shared.limiter != nil {
+				if err := shared.limiter.Wait(ctx); err != nil {
+					return
+				}
+			}
 			resp, err := checker.Review(ctx, providers.ReviewRequest{
 				SystemPrompt: confirmSystemPrompt,
 				UserPrompt:   user,
-				MaxTokens:    4096,
+				MaxTokens:    maxOut,
 				Effort:       cfg.ReasoningEffort,
 				Output:       confirmOutput,
+				CacheKey:     promptCacheKey(confirmSystemPrompt + "\x00" + code),
 			})
 			r := result{calls: providers.CallsOf(resp), resp: resp}
 			if err == nil {
@@ -207,14 +225,32 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	return kept, discarded, nil
 }
 
-// confirmPrompt is the user prompt for checking f: the finding, then the
-// code it is about. ok is false when that code cannot be located (excerpt).
-func confirmPrompt(f Finding, section string) (string, bool) {
-	code, ok := excerpt(section, f.Evidence, findingStartLine(f))
-	if !ok {
-		return "", false
+// confirmMaxTokens returns a bounded output cap for a two-sentence verdict:
+// 1024 tokens when effort is explicitly low/minimal/none, and 4096 otherwise
+// so reasoning models (which may think by default even when effort is unset)
+// have room for reasoning tokens plus the JSON verdict.
+func confirmMaxTokens(effort string) int {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "none", "minimal", "low":
+		return 1024
+	default:
+		return 4096
 	}
+}
+
+// confirmPrompt is the user prompt for checking f: the shared code block first
+// (so multiple findings in the same file share a cacheable prompt prefix), then
+// the variable finding. ok is false when the code cannot be located (excerpt).
+func confirmPrompt(f Finding, section string) (prompt, code string, ok bool) {
+	code, ok = excerpt(section, f.Evidence, findingStartLine(f))
+	if !ok {
+		return "", "", false
+	}
+	code = diffutil.CompactDiffForLLM(code)
 	var b strings.Builder
+	b.WriteString("--- BEGIN CODE ---\n")
+	b.WriteString(code)
+	b.WriteString("\n--- END CODE ---\n\n")
 	b.WriteString("The finding:\n")
 	fmt.Fprintf(&b, "- Severity: %s\n- Category: %s\n- Title: %s\n- Message: %s\n", f.Severity, f.Category, f.Title, f.Message)
 	if len(f.Locations) > 0 {
@@ -224,10 +260,7 @@ func confirmPrompt(f Finding, section string) (string, bool) {
 	if f.Evidence != "" {
 		fmt.Fprintf(&b, "- Evidence:\n%s\n", f.Evidence)
 	}
-	b.WriteString("\n--- BEGIN CODE ---\n")
-	b.WriteString(code)
-	b.WriteString("\n--- END CODE ---\n")
-	return b.String(), true
+	return b.String(), code, true
 }
 
 // excerpt is up to maxConfirmContext bytes of section around the finding's
@@ -278,14 +311,31 @@ func excerpt(section, evidence string, line int) (string, bool) {
 	return section[from:to], true
 }
 
-// lineOffset is the offset in a diff section of the line numbered line in
-// the new file, or -1 when no hunk shows it.
+// lineOffset is the offset in a diff or plain file section of the line
+// numbered line in the new file, or -1 when no hunk shows it.
 func lineOffset(section string, line int) int {
 	if line <= 0 {
 		return -1
 	}
 	cur, off := 0, 0
+	plainRemaining := 0
 	for _, l := range strings.SplitAfter(section, "\n") {
+		if plainRemaining > 0 {
+			if cur == line {
+				return off
+			}
+			cur++
+			plainRemaining--
+			off += len(l)
+			continue
+		}
+		headerLine := strings.TrimSuffix(l, "\n")
+		if _, start, end, ok := diffutil.ParseFileHeader(headerLine); ok {
+			cur = start
+			plainRemaining = end - start + 1
+			off += len(l)
+			continue
+		}
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
 			cur = 0 // a file's header lines, "+++ b/..." among them, are not code

@@ -20,9 +20,10 @@ import (
 // fileReviewer reports one finding per file in each prompt it is sent, and
 // fails any prompt whose diff contains failOn (while failOn is set).
 type fileReviewer struct {
-	mu      sync.Mutex
-	prompts []string
-	failOn  string
+	mu         sync.Mutex
+	prompts    []string
+	sysPrompts []string
+	failOn     string
 }
 
 var promptFile = regexp.MustCompile(`(?m)^\+\+\+ b/(\S+)$`)
@@ -33,6 +34,7 @@ func (r *fileReviewer) Review(ctx context.Context, req providers.ReviewRequest) 
 	}
 	r.mu.Lock()
 	r.prompts = append(r.prompts, req.UserPrompt)
+	r.sysPrompts = append(r.sysPrompts, req.SystemPrompt)
 	failOn := r.failOn
 	r.mu.Unlock()
 
@@ -56,7 +58,16 @@ func (r *fileReviewer) calls() []string {
 	defer r.mu.Unlock()
 	out := r.prompts
 	r.prompts = nil
+	r.sysPrompts = nil
 	return out
+}
+
+func (r *fileReviewer) callPairs() (sys, user []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sys, user = r.sysPrompts, r.prompts
+	r.sysPrompts, r.prompts = nil, nil
+	return sys, user
 }
 
 // useProvider makes the pipeline review with r for the rest of the test.
@@ -84,7 +95,7 @@ func chunkTestConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Provider, cfg.Model = "mock", "m"
-	cfg.Cache.Enabled = true
+	cfg.Cache.Enabled = config.Bool(true)
 	cfg.Cache.Dir = t.TempDir()
 	cfg.Cache.TTLSeconds = 3600
 	cfg.ChunkBytes = 120
@@ -135,14 +146,18 @@ func TestRun_ChunkCacheReviewsOnlyChangedChunks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompts := rev.calls()
+	sysPrompts, prompts := rev.callPairs()
 	if len(prompts) != 1 || !strings.Contains(prompts[0], "+++ b/d2/b.go") {
 		t.Fatalf("one edited file: sent %d prompts, want only d2/b.go's chunk", len(prompts))
 	}
-	// The chunk sent alone is still told about the parts replayed from cache.
+	// The chunk sent alone still receives the full review inventory in its
+	// UserPrompt prefix, including the parts replayed from cache.
 	for _, other := range []string{"- d1/a.go", "- d3/c.go"} {
 		if !strings.Contains(prompts[0], other) {
-			t.Errorf("prompt does not list other part %q:\n%s", other, prompts[0])
+			t.Errorf("user prompt does not list other part %q:\n%s", other, prompts[0])
+		}
+		if strings.Contains(sysPrompts[0], other) {
+			t.Errorf("system prompt should not contain untrusted repo path %q", other)
 		}
 	}
 	if c := edited.Coverage; c.CacheHit || c.CachedChunks != 2 || c.LLMCalls != 1 || c.Chunks != 3 {

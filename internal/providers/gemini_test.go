@@ -55,3 +55,47 @@ func TestGemini_Review(t *testing.T) {
 		t.Errorf("TokensUsed = %d, want 75", resp.TokensUsed)
 	}
 }
+
+func TestGemini_SkipsThoughtParts(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp := geminiResponse{
+			Candidates: []geminiCandidate{
+				{
+					Content: geminiContent{
+						Parts: []geminiPart{
+							{Text: "Let me think about this diff...", Thought: true},
+							{Text: `{"findings":[]}`},
+						},
+					},
+					FinishReason: "STOP",
+				},
+			},
+			UsageMetadata: geminiUsage{TotalTokenCount: 120, ThoughtsTokenCount: 40},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	g := &Gemini{
+		apiKey: "test-key",
+		model:  "gemini-2.5-flash",
+		client: &http.Client{
+			Transport: &rewriteTransport{
+				base:    server.Client().Transport,
+				baseURL: server.URL,
+			},
+		},
+	}
+
+	resp, err := g.Review(context.Background(), ReviewRequest{
+		SystemPrompt: "test",
+		UserPrompt:   "test",
+		MaxTokens:    100,
+	})
+	if err != nil {
+		t.Fatalf("Review error: %v", err)
+	}
+	if resp.Content != `{"findings":[]}` {
+		t.Errorf("Content = %q, want %q (thought part should be excluded)", resp.Content, `{"findings":[]}`)
+	}
+}

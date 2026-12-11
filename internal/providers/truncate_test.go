@@ -24,7 +24,7 @@ func TestTruncationDetected(t *testing.T) {
 			}},
 		{"ollama", `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}]}`,
 			func(srv *httptest.Server) Reviewer {
-				return &Ollama{model: "m", baseURL: srv.URL, client: srv.Client()}
+				return &OpenAI{name: "ollama", model: "m", baseURL: srv.URL, client: srv.Client()}
 			}},
 		{"anthropic", `{"content":[{"type":"text","text":"[{\"sev"}],"stop_reason":"max_tokens","usage":{}}`,
 			func(srv *httptest.Server) Reviewer {

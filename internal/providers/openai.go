@@ -1,11 +1,9 @@
 package providers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -42,7 +40,7 @@ func NewOpenAI(model string) (*OpenAI, error) {
 		apiKey:  key,
 		model:   model,
 		baseURL: baseURL,
-		client:  &http.Client{Timeout: 120 * time.Second},
+		client:  newHTTPClient(300 * time.Second),
 	}, nil
 }
 
@@ -71,20 +69,25 @@ func (o *OpenAI) review(ctx context.Context, req ReviewRequest, structured, with
 		maxTokens = 4096
 	}
 
-	messages := []openaiMessage{
-		{Role: "system", Content: req.SystemPrompt},
+	messages := []openaiReqMessage{
+		{Role: "system", Content: o.systemContent(req.SystemPrompt)},
 		{Role: "user", Content: req.UserPrompt},
 	}
 
+	official := isOfficialOpenAI(o.baseURL)
 	body := openaiRequest{
 		Model:    o.model,
 		Messages: messages,
 	}
-	// Newer OpenAI models reject max_tokens and require max_completion_tokens.
-	if usesMaxCompletionTokens(o.model, isOfficialOpenAI(o.baseURL)) {
+	// Newer OpenAI models reject max_tokens and require max_completion_tokens;
+	// local Ollama/LM Studio servers always expect max_tokens.
+	if o.name != "ollama" && usesMaxCompletionTokens(o.model, official) {
 		body.MaxCompletionTokens = maxTokens
 	} else {
 		body.MaxTokens = maxTokens
+	}
+	if official && req.CacheKey != "" {
+		body.PromptCacheKey = req.CacheKey
 	}
 	if req.Temperature > 0 {
 		body.Temperature = &req.Temperature
@@ -101,87 +104,77 @@ func (o *OpenAI) review(ctx context.Context, req ReviewRequest, structured, with
 		return ReviewResponse{}, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	var (
-		resp ReviewResponse
-		cost spent
-	)
-	err = retryWithBackoff(ctx, 3, func() error {
-		httpReq, err := http.NewRequestWithContext(ctx, "POST", o.baseURL, bytes.NewReader(payload))
-		if err != nil {
-			return fmt.Errorf("creating request: %w", err)
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Authorization", "Bearer "+o.apiKey)
-
-		httpResp, err := o.client.Do(httpReq)
-		if err != nil {
-			cost.lost(err)
-			return fmt.Errorf("sending request: %w", err)
-		}
-		defer func() { _ = httpResp.Body.Close() }()
-
-		respBody, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			if httpResp.StatusCode == http.StatusOK {
-				cost.unread() // answered, and billed, before the connection dropped
+	var headers map[string]string
+	if o.apiKey != "" {
+		headers = map[string]string{"Authorization": "Bearer " + o.apiKey}
+	}
+	return doJSONRequest(ctx, o.client, o.baseURL, headers, payload, o.Name(), o.model,
+		func(respBody []byte, resp *ReviewResponse, cost *spent) error {
+			var result openaiResponse
+			if err := json.Unmarshal(respBody, &result); err != nil {
+				cost.unread()
+				return &brokenResponse{msg: "parsing response", err: err}
 			}
-			return fmt.Errorf("reading response: %w", err)
-		}
 
-		if httpResp.StatusCode == 429 {
-			return newRateLimitError(httpResp.Header)
-		}
-		if httpResp.StatusCode == 401 || httpResp.StatusCode == 403 {
-			return &authError{message: string(respBody)}
-		}
-		if httpResp.StatusCode >= 500 {
-			return newServerError(httpResp.StatusCode, httpResp.Header, string(respBody))
-		}
-		if httpResp.StatusCode != 200 {
-			return &requestError{status: httpResp.StatusCode, body: string(respBody)}
-		}
-
-		var result openaiResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			cost.unread()
-			return &brokenResponse{msg: "parsing response", err: err}
-		}
-
-		// Recorded before any check, so a cut-off answer reports its tokens.
-		resp = ReviewResponse{Provider: o.Name(), Model: o.model, Usage: result.Usage.usage()}
-		cost.answered(resp.Usage)
-		if len(result.Choices) == 0 {
-			return &brokenResponse{msg: "no choices in response"}
-		}
-		if result.Choices[0].FinishReason == "length" {
-			return &truncatedError{maxTokens: maxTokens}
-		}
-		if result.Choices[0].Message.Content == "" {
-			if r := result.Choices[0].Message.Refusal; r != "" {
-				return fmt.Errorf("model refused: %s", r)
+			// Recorded before any check, so a cut-off answer reports its tokens.
+			*resp = ReviewResponse{Provider: o.Name(), Model: o.model, Usage: result.Usage.usage()}
+			cost.answered(resp.Usage)
+			if len(result.Choices) == 0 {
+				return &brokenResponse{msg: "no choices in response"}
 			}
-			if r := result.Choices[0].FinishReason; r != "" && r != "stop" {
-				return fmt.Errorf("empty text content in API response (finish reason %q)", r)
+			if result.Choices[0].FinishReason == "length" {
+				return &truncatedError{maxTokens: maxTokens}
 			}
-			return &brokenResponse{msg: "empty text content in API response"}
-		}
+			if result.Choices[0].Message.Content == "" {
+				if r := result.Choices[0].Message.Refusal; r != "" {
+					return fmt.Errorf("model refused: %s", r)
+				}
+				if r := result.Choices[0].FinishReason; r != "" && r != "stop" {
+					return fmt.Errorf("empty text content in API response (finish reason %q)", r)
+				}
+				return &brokenResponse{msg: "empty text content in API response"}
+			}
 
-		resp.Content = result.Choices[0].Message.Content
-		resp.TokensUsed = result.Usage.TotalTokens
-		return nil
-	})
-	cost.into(&resp)
-	return resp, err
+			resp.Content = result.Choices[0].Message.Content
+			resp.TokensUsed = result.Usage.TotalTokens
+			return nil
+		})
 }
 
 type openaiRequest struct {
 	Model               string                `json:"model"`
-	Messages            []openaiMessage       `json:"messages"`
+	Messages            []openaiReqMessage    `json:"messages"`
 	MaxTokens           int                   `json:"max_tokens,omitempty"`
 	MaxCompletionTokens int                   `json:"max_completion_tokens,omitempty"`
 	Temperature         *float64              `json:"temperature,omitempty"`
 	ReasoningEffort     string                `json:"reasoning_effort,omitempty"`
 	ResponseFormat      *openaiResponseFormat `json:"response_format,omitempty"`
+	PromptCacheKey      string                `json:"prompt_cache_key,omitempty"`
+}
+
+type openaiReqMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
+type openaiContentPart struct {
+	Type         string                 `json:"type"`
+	Text         string                 `json:"text"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
+}
+
+// systemContent formats the system prompt message content. When routing to an
+// Anthropic model through OpenRouter, wrap long prompts in a content-part
+// array carrying cache_control so OpenRouter enables Anthropic prompt caching.
+func (o *OpenAI) systemContent(prompt string) any {
+	if o.name == "openrouter" && strings.HasPrefix(strings.ToLower(o.model), "anthropic/") && len(prompt) >= anthropicCacheMinChars {
+		return []openaiContentPart{{
+			Type:         "text",
+			Text:         prompt,
+			CacheControl: &anthropicCacheControl{Type: "ephemeral"},
+		}}
+	}
+	return prompt
 }
 
 // openaiResponseFormat asks for structured output: a response that matches

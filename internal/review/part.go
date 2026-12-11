@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,9 +25,10 @@ const (
 // part is one review request's input: a chunk, the whole diff, or half of
 // either after a response was cut off.
 type part struct {
-	diff  string
-	files []string
-	note  string // what the other parts hold, appended to the prompt
+	diff       string
+	files      []string
+	note       string   // base note (e.g. part position), invariant across splits
+	splitOther []string // files moved into sibling halves on truncation splits
 }
 
 // partResult is what reviewing a part produced.
@@ -54,11 +56,13 @@ func (r *partResult) add(o partResult) {
 
 // partReviewer reviews parts with one provider, prompt builder and limiter.
 type partReviewer struct {
-	provider providers.Reviewer
-	cfg      config.Config
-	rules    *Rules
-	builder  PromptBuilder
-	limiter  *ratelimit.Limiter // nil: no rate limit
+	provider        providers.Reviewer
+	cfg             config.Config
+	rules           *Rules
+	builder         PromptBuilder
+	limiter         *ratelimit.Limiter // nil: no rate limit
+	sharedSys       string             // non-empty: invariant SystemPrompt shared across chunks
+	sharedInventory string             // non-empty: untrusted file inventory appended to UserPrompt
 }
 
 // review reviews p. A response cut off at its output limit is never parsed:
@@ -76,8 +80,8 @@ func (r *partReviewer) review(ctx context.Context, p part, depth int) (partResul
 			res.splits++
 			fa, fb := filesOf(a), filesOf(b)
 			for _, half := range []part{
-				{diff: a, files: fa, note: p.note + splitNote(fb, fa)},
-				{diff: b, files: fb, note: p.note + splitNote(fa, fb)},
+				{diff: a, files: fa, note: p.note, splitOther: appendUniqueStrings(p.splitOther, fb)},
+				{diff: b, files: fb, note: p.note, splitOther: appendUniqueStrings(p.splitOther, fa)},
 			} {
 				got, err := r.review(ctx, half, depth+1)
 				res.add(got)
@@ -107,9 +111,13 @@ func (r *partReviewer) ask(ctx context.Context, p part, maxTokens int) (partResu
 			return res, fmt.Errorf("rate limiter: %w", err)
 		}
 	}
-	sysPr, userPr := r.builder(p.diff, p.files, r.cfg, r.rules)
-	userPr += p.note
+	sysPr, userPr := r.builder(diffutil.CompactDiffForLLM(p.diff), p.files, r.cfg, r.rules)
+	if r.sharedSys != "" {
+		sysPr = r.sharedSys
+	}
+	userPr += r.sharedInventory + p.note + splitNote(p.splitOther, p.files)
 
+	cacheKey := promptCacheKey(sysPr)
 	start := time.Now()
 	resp, err := r.provider.Review(ctx, providers.ReviewRequest{
 		SystemPrompt: sysPr,
@@ -117,6 +125,7 @@ func (r *partReviewer) ask(ctx context.Context, p part, maxTokens int) (partResu
 		MaxTokens:    maxTokens,
 		Effort:       r.cfg.ReasoningEffort,
 		Output:       findingsOutput,
+		CacheKey:     cacheKey,
 	})
 	res.llmMs += time.Since(start).Milliseconds()
 	res.calls += providers.CallsOf(resp)
@@ -138,21 +147,31 @@ func (r *partReviewer) ask(ctx context.Context, p part, maxTokens int) (partResu
 			"Your previous response was not valid JSON; %s\n\nPlease fix it and respond with ONLY a valid JSON array of findings.\n\nYour previous response was:\n%s",
 			problem, resp.Content,
 		)
-		start := time.Now()
-		resp2, err2 := r.provider.Review(ctx, providers.ReviewRequest{
-			SystemPrompt: sysPr,
-			UserPrompt:   repairPrompt,
-			MaxTokens:    maxTokens,
-			Effort:       r.cfg.ReasoningEffort,
-			Output:       findingsOutput,
-		})
-		res.llmMs += time.Since(start).Milliseconds()
-		res.calls += providers.CallsOf(resp2)
-		res.usage.add(resp2.Provider, resp2.Model, resp2.Usage)
-		if providers.IsTruncated(err2) {
-			// The repair was cut off: review() splits the part or asks for
-			// a larger limit, rather than settle for the local repair.
-			return res, fmt.Errorf("repair: %w", err2)
+		var resp2 providers.ReviewResponse
+		var err2 error
+		if r.limiter != nil {
+			if err2 = r.limiter.Wait(ctx); err2 != nil && ctx.Err() != nil {
+				return res, fmt.Errorf("rate limiter: %w", err2)
+			}
+		}
+		if err2 == nil {
+			start := time.Now()
+			resp2, err2 = r.provider.Review(ctx, providers.ReviewRequest{
+				SystemPrompt: sysPr,
+				UserPrompt:   repairPrompt,
+				MaxTokens:    maxTokens,
+				Effort:       repairEffort(r.cfg.ReasoningEffort),
+				Output:       findingsOutput,
+				CacheKey:     cacheKey,
+			})
+			res.llmMs += time.Since(start).Milliseconds()
+			res.calls += providers.CallsOf(resp2)
+			res.usage.add(resp2.Provider, resp2.Model, resp2.Usage)
+			if providers.IsTruncated(err2) {
+				// The repair was cut off: review() splits the part or asks for
+				// a larger limit, rather than settle for the local repair.
+				return res, fmt.Errorf("repair: %w", err2)
+			}
 		}
 		var f2 []Finding
 		var sv2 salvage
@@ -160,7 +179,7 @@ func (r *partReviewer) ask(ctx context.Context, p part, maxTokens int) (partResu
 			f2, sv2, err2 = parseReviewedSalvaged(resp2.Content, p.diff)
 		}
 		switch {
-		case err2 == nil && (err != nil || sv2.lost <= sv.lost):
+		case err2 == nil && (err != nil || (sv2.lost <= sv.lost && len(f2) >= len(findings))):
 			findings, sv, err, resp = f2, sv2, nil, resp2
 		case err == nil:
 			// The repair did no better: keep the local repair, losses
@@ -174,6 +193,16 @@ func (r *partReviewer) ask(ctx context.Context, p part, maxTokens int) (partResu
 	res.fallback = resp.Fallback
 	res.full = r.cfg.MaxFindings > 0 && len(findings) >= r.cfg.MaxFindings
 	return res, nil
+}
+
+// promptCacheKey derives a short deterministic prompt-cache routing key from
+// a shared prompt prefix (e.g., SystemPrompt).
+func promptCacheKey(prefix string) string {
+	if prefix == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(prefix))
+	return fmt.Sprintf("prism-%x", h[:8])
 }
 
 // splitDiff halves a diff for a shorter answer: between file sections, at
@@ -199,6 +228,19 @@ func splitDiff(diff string) (a, b string, ok bool) {
 		return "", "", false
 	}
 	sec := sections[0]
+	first, rest, hasRest := strings.Cut(sec, "\n")
+	if p, startLine, _, isPlain := diffutil.ParseFileHeader(first); isPlain {
+		if !hasRest {
+			return "", "", false
+		}
+		lines := strings.Split(strings.TrimSuffix(rest, "\n"), "\n")
+		if len(lines) < 2 {
+			return "", "", false
+		}
+		mid := len(lines) / 2
+		return diffutil.FormatFileLines(p, startLine, lines[:mid]),
+			diffutil.FormatFileLines(p, startLine+mid, lines[mid:]), true
+	}
 	meta := diffutil.SectionMeta(sec)
 	body := sec[len(meta):] // "\n@@ -a +b @@ ...", one hunk after another
 	var starts []int
@@ -228,12 +270,38 @@ func filesOf(diff string) []string {
 	return files
 }
 
+// repairEffort caps reasoning effort for mechanical JSON repair passes so
+// fixing syntax errors doesn't burn high/xhigh reasoning tokens.
+func repairEffort(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "high", "xhigh", "max":
+		return "low"
+	default:
+		return effort
+	}
+}
+
+// appendUniqueStrings returns base with any elements of extra not already in
+// base appended, without mutating base.
+func appendUniqueStrings(base, extra []string) []string {
+	out := slices.Clone(base)
+	for _, s := range extra {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // splitNote tells a half of a split part what the other half holds, so the
 // model does not report code as missing because it sits in the other half.
 func splitNote(other, mine []string) string {
+	if len(other) == 0 {
+		return ""
+	}
 	var b strings.Builder
-	b.WriteString("\n\nThis input was split in two because the answer for all of it was too long. ")
-	b.WriteString("The other half holds the code below, reviewed separately; do not report something as missing only because it is not shown here.\n\n")
+	b.WriteString("\n\nThis input was split because the answer for all of it was too long. ")
+	b.WriteString("The other halves hold the code below, reviewed separately; do not report something as missing only because it is not shown here.\n\n")
 	for _, f := range other {
 		if slices.Contains(mine, f) {
 			fmt.Fprintf(&b, "- other hunks of %s\n", f)

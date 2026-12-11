@@ -61,7 +61,7 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := func(_ context.Context, diff gitctx.DiffResult, cfg config.Config) (*review.Report, error) {
-		if cfg.Cache.Enabled || cfg.BaselineFile != "none" || cfg.Fallback != "" {
+		if cfg.CacheEnabled() || cfg.BaselineFile != "none" || cfg.Fallback != "" {
 			t.Errorf("review config not isolated: %+v", cfg)
 		}
 		if cfg.Model == "bad" {
@@ -273,6 +273,32 @@ func TestSummarize_IncompleteCounts(t *testing.T) {
 	}, []Spec{s})[0]
 	if got.Hits != 1 || got.BuggyFindings != 4 || got.Caught != 1 || got.Expected != 2 {
 		t.Errorf("summary = hits %d of %d findings, caught %d of %d", got.Hits, got.BuggyFindings, got.Caught, got.Expected)
+	}
+}
+
+// Unrun/stopped reviews (Error != "" and WallMs == 0) must not pull MedianMs
+// down to zero, and a review with no reported token entries must leave CostUSD nil.
+func TestSummarize_MedianSkipsUnrunAndEmptyTokensCostUnknown(t *testing.T) {
+	s := Spec{"p", "m", ""}
+	got := Summarize([]Result{
+		{Spec: s, Case: "a", Complete: true, WallMs: 1000},
+		{Spec: s, Case: "b", Error: "not run: key refused", WallMs: 0},
+		{Spec: s, Case: "c", Error: "not run: key refused", WallMs: 0},
+	}, []Spec{s})[0]
+	if got.MedianMs != 1000 {
+		t.Errorf("MedianMs = %d, want 1000 (unrun 0ms reviews must not drag median to 0)", got.MedianMs)
+	}
+
+	// evaluate with empty Coverage.Tokens leaves CostUSD nil (unknown), not $0.00.
+	fake := func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error) {
+		return &review.Report{Coverage: review.Coverage{Complete: true}}, nil
+	}
+	r, err := evaluate(context.Background(), fake, config.Default(), s, Case{ID: "x"}, 1, gitctx.DiffResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.CostUSD != nil {
+		t.Errorf("empty tokens CostUSD = %v, want nil", *r.CostUSD)
 	}
 }
 

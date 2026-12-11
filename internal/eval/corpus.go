@@ -20,6 +20,7 @@ import (
 
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/gitctx"
+	"github.com/dshills/prism/internal/review"
 )
 
 //go:embed testdata/corpus
@@ -243,12 +244,5 @@ func CaseDiff(ctx context.Context, dir string, opts gitctx.DiffOptions) (gitctx.
 // DiffOptions are the diff options a review with cfg uses, as the CLI sets
 // them.
 func DiffOptions(cfg config.Config) gitctx.DiffOptions {
-	return gitctx.DiffOptions{
-		ContextLines:    cfg.ContextLines,
-		MaxDiffBytes:    cfg.MaxDiffBytes,
-		Include:         cfg.Include,
-		Exclude:         cfg.Exclude,
-		NoAutoExclude:   !cfg.ShouldAutoExclude(),
-		FunctionContext: cfg.ShouldFunctionContext(),
-	}
+	return review.DiffOptionsFromConfig(cfg)
 }

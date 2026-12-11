@@ -40,7 +40,9 @@ func TestTokensLine(t *testing.T) {
 	}
 	priceTokens(tokens, nil)
 	c := Coverage{Tokens: tokens}
-	if got, want := c.TokensLine(), "Tokens: 1,002,000 in (400,000 cached) / 100,500 out (300 reasoning) — ~$6.00"; got != want {
+	// Anthropic claude-opus-5-5 ($4/M in, $20/M out):
+	// 600k uncached ($2.40) + 400k cached @ 0.1x ($0.16) + 100k out ($2.00) = $4.56.
+	if got, want := c.TokensLine(), "Tokens: 1,002,000 in (400,000 cached) / 100,500 out (300 reasoning) — ~$4.56"; got != want {
 		t.Errorf("TokensLine = %q, want %q", got, want)
 	}
 
@@ -93,6 +95,50 @@ func TestPriceTokens_ReportedCost(t *testing.T) {
 	sum.Add(tokens[1].Usage)
 	if sum.ReportedCostUSD != 0.30 {
 		t.Errorf("Add sums reported costs: %v", sum.ReportedCostUSD)
+	}
+}
+
+// Cache read and write multipliers are applied per provider and model when estimating cost.
+func TestPriceTokens_CacheMultipliers(t *testing.T) {
+	prices := map[string]config.Price{
+		"openai:gpt-5":          {Input: 10, Output: 40},
+		"openai:gpt-4o":         {Input: 10, Output: 40},
+		"gemini:gemini-2.5-pro": {Input: 4, Output: 16},
+		"gemini:gemini-2.0-pro": {Input: 4, Output: 16},
+	}
+	tokens := []TokenUsage{
+		// Anthropic claude-opus-5-5 ($4/M in):
+		// 500k uncached ($2.00) + 300k cached @ 0.1x ($0.12) + 200k created @ 1.25x ($1.00) = $3.12.
+		{Provider: "anthropic", Model: "claude-opus-5-5", Usage: providers.Usage{
+			InputTokens: 1_000_000, CachedInputTokens: 300_000, CacheCreationInputTokens: 200_000,
+		}},
+		// OpenAI GPT-5 ($10/M in): 400k uncached ($4.00) + 600k cached @ 0.1x ($0.60) = $4.60.
+		{Provider: "openai", Model: "gpt-5", Usage: providers.Usage{
+			InputTokens: 1_000_000, CachedInputTokens: 600_000,
+		}},
+		// OpenAI GPT-4o ($10/M in): 400k uncached ($4.00) + 600k cached @ 0.5x ($3.00) = $7.00.
+		{Provider: "openai", Model: "gpt-4o", Usage: providers.Usage{
+			InputTokens: 1_000_000, CachedInputTokens: 600_000,
+		}},
+		// Gemini 2.5 Pro ($4/M in): 200k uncached ($0.80) + 800k cached @ 0.1x ($0.32) = $1.12.
+		{Provider: "gemini", Model: "gemini-2.5-pro", Usage: providers.Usage{
+			InputTokens: 1_000_000, CachedInputTokens: 800_000,
+		}},
+		// Gemini 2.0 ($4/M in): 200k uncached ($0.80) + 800k cached @ 0.25x ($0.80) = $1.60.
+		{Provider: "gemini", Model: "gemini-2.0-pro", Usage: providers.Usage{
+			InputTokens: 1_000_000, CachedInputTokens: 800_000,
+		}},
+	}
+	priceTokens(tokens, prices)
+	want := []float64{3.12, 4.60, 7.00, 1.12, 1.60}
+	for i, w := range want {
+		if tokens[i].CostUSD == nil {
+			t.Fatalf("tokens[%d].CostUSD is nil", i)
+		}
+		diff := *tokens[i].CostUSD - w
+		if diff < -1e-9 || diff > 1e-9 {
+			t.Errorf("tokens[%d] (%s) cost = %.6f, want %.6f", i, tokens[i].Provider, *tokens[i].CostUSD, w)
+		}
 	}
 }
 

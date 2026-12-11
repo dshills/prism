@@ -377,3 +377,35 @@ func TestSpent_LostAndSummed(t *testing.T) {
 		t.Errorf("tokens %d, calls %d; want 230 and 2", resp.TokensUsed, resp.Calls)
 	}
 }
+
+func TestRateLimitBodyAndHook(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"message":"insufficient_quota"}}`)
+	}))
+	defer srv.Close()
+
+	var hooked time.Duration
+	ctx := WithRateLimitHook(context.Background(), func(d time.Duration) {
+		hooked = d
+	})
+	o := &OpenAI{apiKey: "k", model: "gpt-4o", baseURL: srv.URL, client: srv.Client()}
+	_, err := o.Review(ctx, ReviewRequest{UserPrompt: "x"})
+	if err == nil || !strings.Contains(err.Error(), "insufficient_quota") {
+		t.Fatalf("expected 429 body in error, got %v", err)
+	}
+	if hooked != maxRetryAfter {
+		t.Errorf("rate limit hook got %v, want %v (capped at maxRetryAfter)", hooked, maxRetryAfter)
+	}
+}
+
+func TestReadBounded(t *testing.T) {
+	got, err := readBounded(strings.NewReader("hello"), 5)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("exact limit failed: %q, %v", got, err)
+	}
+	if _, err := readBounded(strings.NewReader("hello!"), 5); err == nil {
+		t.Error("expected error when body exceeds limit")
+	}
+}

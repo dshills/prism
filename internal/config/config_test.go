@@ -25,7 +25,7 @@ func TestDefault(t *testing.T) {
 	if cfg.MaxDiffBytes != 500000 {
 		t.Errorf("Default maxDiffBytes = %d, want 500000", cfg.MaxDiffBytes)
 	}
-	if !cfg.Privacy.RedactSecrets {
+	if !cfg.ShouldRedactSecrets() {
 		t.Error("Default redactSecrets should be true")
 	}
 }
@@ -204,33 +204,46 @@ func TestConfigPrecedence(t *testing.T) {
 }
 
 func TestMergeFile_BoolFields(t *testing.T) {
-	// When a config file is loaded (has non-zero fields), its booleans should be trusted
+	// Explicit false in config file disables defaults even when no other fields are set.
 	dst := Default()
 	src := Config{
-		Provider: "openai",
-		Cache:    CacheConfig{Enabled: false},
-		Privacy:  PrivacyConfig{RedactSecrets: false},
+		Cache:   CacheConfig{Enabled: Bool(false)},
+		Privacy: PrivacyConfig{RedactSecrets: Bool(false)},
 	}
 	mergeFile(&dst, src)
 
-	if dst.Cache.Enabled != false {
+	if dst.CacheEnabled() {
 		t.Error("Cache.Enabled should be false when file explicitly sets it")
 	}
-	if dst.Privacy.RedactSecrets != false {
+	if dst.ShouldRedactSecrets() {
 		t.Error("RedactSecrets should be false when file explicitly sets it")
 	}
 }
 
+func TestMergeFile_BoolFields_UnsetPreservesDefaults(t *testing.T) {
+	// Minimal config file setting only provider must NOT disable defaults.
+	dst := Default()
+	src := Config{Provider: "openai"}
+	mergeFile(&dst, src)
+
+	if !dst.CacheEnabled() {
+		t.Error("Cache.Enabled should remain true when unset in minimal config file")
+	}
+	if !dst.ShouldRedactSecrets() {
+		t.Error("RedactSecrets should remain true when unset in minimal config file")
+	}
+}
+
 func TestMergeFile_BoolFields_EmptyFile(t *testing.T) {
-	// When file has no non-zero fields, defaults should be preserved
+	// When file has no fields, defaults should be preserved
 	dst := Default()
 	src := Config{} // empty file
 	mergeFile(&dst, src)
 
-	if !dst.Cache.Enabled {
+	if !dst.CacheEnabled() {
 		t.Error("Cache.Enabled should remain true when file is empty")
 	}
-	if !dst.Privacy.RedactSecrets {
+	if !dst.ShouldRedactSecrets() {
 		t.Error("RedactSecrets should remain true when file is empty")
 	}
 }

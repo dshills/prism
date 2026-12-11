@@ -31,7 +31,7 @@ func TestProviderUsage(t *testing.T) {
 			func(srv *httptest.Server) Reviewer {
 				return &Anthropic{apiKey: "k", model: "c", client: &http.Client{Transport: &rewriteTransport{base: srv.Client().Transport, baseURL: srv.URL}}}
 			},
-			Usage{InputTokens: 1200, OutputTokens: 80, CachedInputTokens: 900, CostMissing: true}},
+			Usage{InputTokens: 1200, OutputTokens: 80, CachedInputTokens: 900, CacheCreationInputTokens: 100, CostMissing: true}},
 		{"gemini", `{"candidates":[{"content":{"parts":[{"text":"[]"}]},"finishReason":"STOP"}],
 			"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":40,"thoughtsTokenCount":160,"cachedContentTokenCount":0,"totalTokenCount":700}}`,
 			func(srv *httptest.Server) Reviewer {
@@ -41,7 +41,7 @@ func TestProviderUsage(t *testing.T) {
 		{"cut off", `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}],
 			"usage":{"prompt_tokens":900,"completion_tokens":8192,"completion_tokens_details":{"reasoning_tokens":8192}}}`,
 			func(srv *httptest.Server) Reviewer {
-				return &Ollama{model: "m", baseURL: srv.URL, client: srv.Client()}
+				return &OpenAI{name: "ollama", model: "m", baseURL: srv.URL, client: srv.Client()}
 			},
 			Usage{InputTokens: 900, OutputTokens: 8192, ReasoningTokens: 8192, CostMissing: true}},
 	} {

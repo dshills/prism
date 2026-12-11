@@ -33,6 +33,7 @@ const (
 	ReasonGenerated = "generated code"
 	ReasonDeleted   = "deleted"
 	ReasonNoText    = "no text changes (rename, mode change or binary)"
+	ReasonRedacted  = "redacted by path policy"
 )
 
 // lockfiles are dependency lock files, matched by base name.

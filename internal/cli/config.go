@@ -43,10 +43,19 @@ var configSetCmd = &cobra.Command{
 	Short: "Set a configuration value",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadFile()
+		path, err := config.ConfigPath()
 		if err != nil {
-			// If no config file, start from defaults
+			return err
+		}
+
+		var cfg config.Config
+		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
 			cfg = config.Default()
+		} else {
+			cfg, err = config.LoadFile()
+			if err != nil {
+				return err
+			}
 		}
 
 		if err := config.SetField(&cfg, args[0], args[1]); err != nil {

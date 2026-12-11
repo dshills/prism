@@ -43,7 +43,7 @@ func coverageConfig(t *testing.T, cacheOn bool) config.Config {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Provider, cfg.Model = "openai", "test-model"
-	cfg.Cache.Enabled = cacheOn
+	cfg.Cache.Enabled = config.Bool(cacheOn)
 	cfg.Cache.Dir = t.TempDir()
 	return cfg
 }

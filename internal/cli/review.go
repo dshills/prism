@@ -43,6 +43,9 @@ var (
 	flagBaseline          string
 	flagFallback          string
 	flagNoRedact          bool
+	flagCompact           bool
+	flagSlim              bool
+	flagVerbose           bool
 )
 
 func addReviewFlags(cmd *cobra.Command) {
@@ -70,6 +73,13 @@ func addReviewFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&flagFallback, "fallback", "", "provider:model to review with when the primary provider fails (auth, retries exhausted, unreachable)")
 	cmd.Flags().StringVar(&flagBaseline, "baseline", "", "Baseline of accepted findings (default .prism-baseline.json at the repo root; \"none\" to report them all)")
 	cmd.Flags().BoolVar(&flagNoRedact, "no-redact", false, "Disable secret redaction (use with caution)")
+	cmd.Flags().BoolVar(&flagCompact, "compact", false, "Emit compact single-line JSON output")
+	cmd.Flags().BoolVar(&flagSlim, "slim", false, "Slim discarded/suppressed/resolved JSON entries to compact summaries")
+	cmd.Flags().BoolVar(&flagVerbose, "verbose", false, "Emit indented JSON with full finding payloads")
+}
+
+func outputOpts() output.Options {
+	return output.Options{Compact: flagCompact, Slim: flagSlim, Verbose: flagVerbose}
 }
 
 func buildOverrides() map[string]string {
@@ -132,16 +142,7 @@ func buildOverrides() map[string]string {
 }
 
 func buildDiffOpts(cfg config.Config) gitctx.DiffOptions {
-	opts := gitctx.DiffOptions{
-		ContextLines: cfg.ContextLines,
-		MaxDiffBytes: cfg.MaxDiffBytes,
-		Include:      cfg.Include,
-		Exclude:      cfg.Exclude,
-		// Prism's own exclusion rules (lockfiles, generated code, ...).
-		NoAutoExclude: !cfg.ShouldAutoExclude(),
-		// Widen hunks to their enclosing functions.
-		FunctionContext: cfg.ShouldFunctionContext(),
-	}
+	opts := review.DiffOptionsFromConfig(cfg)
 	if flagPaths != "" {
 		opts.Include = splitComma(flagPaths)
 	}
@@ -165,7 +166,7 @@ func splitComma(s string) []string {
 
 func runReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config) {
 	if flagNoRedact {
-		cfg.Privacy.RedactSecrets = false
+		cfg.Privacy.RedactSecrets = config.Bool(false)
 		fmt.Fprintln(os.Stderr, "WARNING: secret redaction is disabled")
 	}
 
@@ -181,7 +182,7 @@ func runReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config) {
 	var err error
 
 	if len(compareModels) >= 2 {
-		report, err = runCompareMode(ctx, diff, cfg, compareModels, nil)
+		report, err = runCompareMode(ctx, diff, cfg, compareModels, review.CompareOptions{})
 	} else {
 		report, err = review.Run(ctx, diff, cfg)
 	}
@@ -203,7 +204,7 @@ func runReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config) {
 		exitCode = ExitRuntimeError
 		return
 	}
-	if err := output.WriteReport(shown, cfg.Format, flagOut); err != nil {
+	if err := output.WriteReportWithOptions(shown, cfg.Format, flagOut, outputOpts()); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
 		exitCode = ExitRuntimeError
 		return
@@ -237,14 +238,10 @@ func finishExit(report *review.Report, failOn string, allowIncomplete bool) int 
 	return ExitSuccess
 }
 
-func runCompareMode(ctx context.Context, diff gitctx.DiffResult, cfg config.Config, models []string, builder review.PromptBuilder) (*review.Report, error) {
+func runCompareMode(ctx context.Context, diff gitctx.DiffResult, cfg config.Config, models []string, opts review.CompareOptions) (*review.Report, error) {
 	startTime := time.Now()
 
-	// A custom builder is codebase mode's, whose files are always chunked.
-	cr, err := review.RunCompareWithOptions(ctx, diff, models, cfg, review.CompareOptions{
-		Builder:     builder,
-		AlwaysChunk: builder != nil,
-	})
+	cr, err := review.RunCompareWithOptions(ctx, diff, models, cfg, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -295,11 +292,11 @@ func compareProvenance(models []string) []review.Provenance {
 
 func runPerCommitReview(ctx context.Context, revRange string, cfg config.Config) {
 	if flagNoRedact {
-		cfg.Privacy.RedactSecrets = false
+		cfg.Privacy.RedactSecrets = config.Bool(false)
 		fmt.Fprintln(os.Stderr, "WARNING: secret redaction is disabled")
 	}
 
-	commits, err := gitctx.ListCommits(revRange, flagMergeBase)
+	commits, err := gitctx.ListCommitsCtx(ctx, revRange, flagMergeBase)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error listing commits: %v\n", err)
 		exitCode = ExitRuntimeError
@@ -406,7 +403,7 @@ func runPerCommitReview(ctx context.Context, revRange string, cfg config.Config)
 		exitCode = ExitRuntimeError
 		return
 	}
-	if err := output.WriteReport(shown, cfg.Format, flagOut); err != nil {
+	if err := output.WriteReportWithOptions(shown, cfg.Format, flagOut, outputOpts()); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
 		exitCode = ExitRuntimeError
 		return
@@ -591,7 +588,7 @@ var reviewCodebaseCmd = &cobra.Command{
 
 func runCodebaseReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config) {
 	if flagNoRedact {
-		cfg.Privacy.RedactSecrets = false
+		cfg.Privacy.RedactSecrets = config.Bool(false)
 		fmt.Fprintln(os.Stderr, "WARNING: secret redaction is disabled")
 	}
 
@@ -606,11 +603,7 @@ func runCodebaseReview(ctx context.Context, diff gitctx.DiffResult, cfg config.C
 	var err error
 
 	if len(compareModels) >= 2 {
-		maxPerFile := flagMaxFindingsPerFile
-		codebaseBuilder := func(chunkDiff string, files []string, c config.Config, r *review.Rules) (string, string) {
-			return review.CodebaseSystemPromptWithRules(files, r), review.BuildCodebaseUserPrompt(chunkDiff, files, c.MaxFindings, maxPerFile, c.FailOn, c.MinSeverity, r)
-		}
-		report, err = runCompareMode(ctx, diff, cfg, compareModels, codebaseBuilder)
+		report, err = runCompareMode(ctx, diff, cfg, compareModels, review.CodebaseCompareOptions(flagMaxFindingsPerFile))
 	} else {
 		cbCfg := review.CodebaseConfig{
 			Config:             cfg,
@@ -636,7 +629,7 @@ func runCodebaseReview(ctx context.Context, diff gitctx.DiffResult, cfg config.C
 		exitCode = ExitRuntimeError
 		return
 	}
-	if err := output.WriteReport(shown, cfg.Format, flagOut); err != nil {
+	if err := output.WriteReportWithOptions(shown, cfg.Format, flagOut, outputOpts()); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
 		exitCode = ExitRuntimeError
 		return

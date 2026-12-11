@@ -10,11 +10,21 @@ import (
 )
 
 // SARIFWriter outputs findings in SARIF v2.1.0 format.
-type SARIFWriter struct{}
+type SARIFWriter struct {
+	Compact bool
+}
 
 func (s *SARIFWriter) Write(w io.Writer, report *review.Report) error {
 	sarif := buildSARIF(report)
-	data, err := json.MarshalIndent(sarif, "", "  ")
+	var (
+		data []byte
+		err  error
+	)
+	if s.Compact {
+		data, err = json.Marshal(sarif)
+	} else {
+		data, err = json.MarshalIndent(sarif, "", "  ")
+	}
 	if err != nil {
 		return fmt.Errorf("marshaling SARIF: %w", err)
 	}
@@ -84,11 +94,11 @@ type sarifExtensionProperties struct {
 }
 
 type sarifRule struct {
-	ID               string              `json:"id"`
-	Name             string              `json:"name"`
-	ShortDescription sarifMessage        `json:"shortDescription"`
-	DefaultConfig    sarifDefaultConfig  `json:"defaultConfiguration"`
-	Properties       sarifRuleProperties `json:"properties,omitempty"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name"`
+	ShortDescription sarifMessage         `json:"shortDescription"`
+	DefaultConfig    sarifDefaultConfig   `json:"defaultConfiguration"`
+	Properties       *sarifRuleProperties `json:"properties,omitempty"`
 }
 
 type sarifDefaultConfig struct {
@@ -110,8 +120,7 @@ type sarifResult struct {
 	PartialFingerprints map[string]string `json:"partialFingerprints,omitempty"`
 	// BaselineState is "new" or "unchanged" when the review was compared
 	// with an earlier one (--since).
-	BaselineState string     `json:"baselineState,omitempty"`
-	Fixes         []sarifFix `json:"fixes,omitempty"`
+	BaselineState string `json:"baselineState,omitempty"`
 	// Suppressions marks a finding accepted by the baseline (external) or an
 	// inline prism:ignore (inSource). Code scanning shows it as dismissed.
 	Suppressions []sarifSuppression     `json:"suppressions,omitempty"`
@@ -157,9 +166,12 @@ const sarifFingerprintKey = review.SARIFFingerprintKey
 // tool.extensions[].name — no custom index is emitted, keeping the shape
 // compatible with standard SARIF ingest.
 type sarifResultProperties struct {
-	AIGenerated bool   `json:"ai_generated"`
-	Provider    string `json:"provider,omitempty"`
-	Model       string `json:"model,omitempty"`
+	AIGenerated bool                `json:"ai_generated,omitempty"`
+	Provider    string              `json:"provider,omitempty"`
+	Model       string              `json:"model,omitempty"`
+	Suggestion  string              `json:"suggestion,omitempty"`
+	Fix         *review.Fix         `json:"fix,omitempty"`
+	Calibration *review.Calibration `json:"calibration,omitempty"`
 }
 
 type sarifMessage struct {
@@ -172,7 +184,7 @@ type sarifLocation struct {
 
 type sarifPhysicalLocation struct {
 	ArtifactLocation sarifArtifactLocation `json:"artifactLocation"`
-	Region           sarifRegion           `json:"region"`
+	Region           *sarifRegion          `json:"region,omitempty"`
 }
 
 type sarifArtifactLocation struct {
@@ -181,31 +193,46 @@ type sarifArtifactLocation struct {
 
 type sarifRegion struct {
 	StartLine int `json:"startLine"`
-	EndLine   int `json:"endLine"`
+	EndLine   int `json:"endLine,omitempty"`
 }
 
-type sarifFix struct {
-	Description sarifMessage `json:"description"`
+func sarifRegionFor(lines review.LineRange) *sarifRegion {
+	if lines.Start < 1 {
+		return nil
+	}
+	end := lines.End
+	if end < lines.Start {
+		end = lines.Start
+	}
+	return &sarifRegion{
+		StartLine: lines.Start,
+		EndLine:   end,
+	}
 }
 
 func buildSARIF(report *review.Report) sarifLog {
-	rulesMap := make(map[string]sarifRule)
-	var results []sarifResult
-
+	rulesMap := make(map[string]bool)
+	rules := make([]sarifRule, 0)
 	entries := sarifEntries(report)
+	results := make([]sarifResult, 0, len(entries))
+
 	for _, e := range entries {
 		f := e.finding
 		ruleID := generateRuleID(f)
 
-		// Register rule if not seen
-		if _, ok := rulesMap[ruleID]; !ok {
-			rulesMap[ruleID] = sarifRule{
+		// Register rule in stable order on first sight.
+		if !rulesMap[ruleID] {
+			rulesMap[ruleID] = true
+			rule := sarifRule{
 				ID:               ruleID,
 				Name:             string(f.Category),
 				ShortDescription: sarifMessage{Text: f.Title},
 				DefaultConfig:    sarifDefaultConfig{Level: severityToLevel(f.Severity)},
-				Properties:       sarifRuleProperties{Tags: f.Tags},
 			}
+			if len(f.Tags) > 0 {
+				rule.Properties = &sarifRuleProperties{Tags: f.Tags}
+			}
+			rules = append(rules, rule)
 		}
 
 		result := sarifResult{
@@ -227,26 +254,23 @@ func buildSARIF(report *review.Report) sarifLog {
 			result.Locations = append(result.Locations, sarifLocation{
 				PhysicalLocation: sarifPhysicalLocation{
 					ArtifactLocation: sarifArtifactLocation{URI: loc.Path},
-					Region: sarifRegion{
-						StartLine: loc.Lines.Start,
-						EndLine:   loc.Lines.End,
-					},
+					Region:           sarifRegionFor(loc.Lines),
 				},
 			})
 		}
 
-		if f.Suggestion != "" {
-			result.Fixes = append(result.Fixes, sarifFix{
-				Description: sarifMessage{Text: f.Suggestion},
-			})
-		}
-
-		if f.Provider != "" || f.Model != "" {
-			result.Properties = &sarifResultProperties{
-				AIGenerated: true,
+		if f.Provider != "" || f.Model != "" || f.Suggestion != "" || f.Fix != nil || f.Calibration != nil {
+			props := &sarifResultProperties{
 				Provider:    f.Provider,
 				Model:       f.Model,
+				Suggestion:  f.Suggestion,
+				Fix:         f.Fix,
+				Calibration: f.Calibration,
 			}
+			if f.Provider != "" || f.Model != "" {
+				props.AIGenerated = true
+			}
+			result.Properties = props
 		}
 
 		if e.suppressed != nil {
@@ -254,17 +278,6 @@ func buildSARIF(report *review.Report) sarifLog {
 		}
 
 		results = append(results, result)
-	}
-
-	// Collect rules in stable order
-	var rules []sarifRule
-	seen := make(map[string]bool)
-	for _, e := range entries {
-		rid := generateRuleID(e.finding)
-		if !seen[rid] {
-			seen[rid] = true
-			rules = append(rules, rulesMap[rid])
-		}
 	}
 
 	driver := sarifDriver{

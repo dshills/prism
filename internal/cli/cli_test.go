@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dshills/prism/internal/config"
+	"github.com/dshills/prism/internal/providers"
 )
 
 // resetFlags resets all package-level flag variables to their zero values.
@@ -284,25 +285,25 @@ func TestModelsListCmd_Execute(t *testing.T) {
 }
 
 func TestKnownModels_AllProviders(t *testing.T) {
-	providers := map[string]bool{
+	seen := map[string]bool{
 		"anthropic": false,
 		"openai":    false,
 		"gemini":    false,
 		"ollama":    false,
 	}
 
-	for _, info := range knownModels {
-		if _, ok := providers[info.Provider]; ok {
-			providers[info.Provider] = true
+	for _, info := range providers.KnownModels() {
+		if _, ok := seen[info.Provider]; ok {
+			seen[info.Provider] = true
 		}
 		if len(info.Models) == 0 {
 			t.Errorf("provider %s has no models", info.Provider)
 		}
 	}
 
-	for provider, found := range providers {
+	for provider, found := range seen {
 		if !found {
-			t.Errorf("expected provider %q not found in knownModels", provider)
+			t.Errorf("expected provider %q not found in KnownModels", provider)
 		}
 	}
 }
@@ -393,6 +394,37 @@ func TestConfigSet_UpdatesFile(t *testing.T) {
 	}
 	if cfg.Provider != "openai" {
 		t.Errorf("provider = %q, want %q", cfg.Provider, "openai")
+	}
+	if !cfg.ShouldRedactSecrets() {
+		t.Error("config set on fresh install must preserve redactSecrets=true")
+	}
+	if !cfg.CacheEnabled() {
+		t.Error("config set on fresh install must preserve cache.enabled=true")
+	}
+}
+
+func TestConfigSet_PreservesCorruptFile(t *testing.T) {
+	resetFlags()
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmpDir)
+
+	cfgDir := filepath.Join(tmpDir, "prism")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := "{not valid json"
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(corrupt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	configCmd.SetArgs([]string{"set", "provider", "openai"})
+	if err := configCmd.Execute(); err == nil {
+		t.Fatal("config set should fail on corrupt config file instead of overwriting it")
+	}
+	got, _ := os.ReadFile(cfgPath)
+	if string(got) != corrupt {
+		t.Errorf("corrupt config file was overwritten: %q", string(got))
 	}
 }
 

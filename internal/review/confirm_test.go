@@ -118,7 +118,7 @@ func TestConfirmBlocking_Capped(t *testing.T) {
 	c := &checker{}
 	useProvider(t, c)
 	cfg := confirmConfig(t)
-	cfg.Cache.Enabled = false
+	cfg.Cache.Enabled = config.Bool(false)
 	cfg.MaxFindings = 0
 	var findings []Finding
 	for i := range maxConfirmations + 5 {
@@ -147,6 +147,13 @@ func TestConfirmPrompt_ShowsRedactedCode(t *testing.T) {
 	p := c.prompts[0]
 	if !strings.Contains(p, "Title: real bug") || !strings.Contains(p, "+++ b/a.go") || strings.Contains(p, "b/b.go") {
 		t.Errorf("prompt:\n%s", p)
+	}
+	codeIdx, findingIdx := strings.Index(p, "--- BEGIN CODE ---"), strings.Index(p, "The finding:")
+	if codeIdx < 0 || findingIdx < 0 || codeIdx >= findingIdx {
+		t.Errorf("shared code block should precede variable finding for prefix caching:\n%s", p)
+	}
+	if strings.Contains(p, "diff --git ") {
+		t.Errorf("git diff plumbing header should be compacted before sending to checker:\n%s", p)
 	}
 	if strings.Contains(p, secret) {
 		t.Error("the secret was sent to the checker")

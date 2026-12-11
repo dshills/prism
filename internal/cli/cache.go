@@ -43,7 +43,7 @@ var cacheShowCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := cache.New(cfg.Cache.Enabled, cfg.Cache.Dir, cfg.Cache.TTLSeconds)
+		c, err := cache.New(cfg.CacheEnabled(), cfg.Cache.Dir, cfg.Cache.TTLSeconds)
 		if err != nil {
 			return fmt.Errorf("opening cache: %w", err)
 		}

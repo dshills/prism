@@ -481,15 +481,18 @@ func TestCodebase(t *testing.T) {
 		t.Error("Expected at least one file")
 	}
 
-	// Check synthetic diff format
-	if !strings.Contains(result.Diff, "diff --git") {
-		t.Error("Diff should contain diff headers")
+	// Check plain file section format (no synthetic unified-diff headers or '+' prefixes).
+	if !strings.Contains(result.Diff, "=== FILE: ") {
+		t.Error("Diff should contain plain file section headers")
 	}
-	if !strings.Contains(result.Diff, "+++ b/") {
-		t.Error("Diff should contain +++ b/ headers")
+	if strings.Contains(result.Diff, "diff --git") {
+		t.Error("Codebase mode should not emit synthetic diff --git headers")
 	}
-	if !strings.Contains(result.Diff, "+package main") {
-		t.Error("Diff should contain file contents as added lines")
+	if strings.Contains(result.Diff, "+package main") {
+		t.Error("Codebase mode should not prefix source lines with '+'")
+	}
+	if !strings.Contains(result.Diff, "package main") {
+		t.Error("Diff should contain plain file contents")
 	}
 }
 
@@ -588,5 +591,123 @@ func TestCodebase_MaxDiffBytes(t *testing.T) {
 
 	if len(result.Diff) > 200 { // some tolerance for the last file included
 		t.Errorf("Diff should be limited by MaxDiffBytes, got %d bytes", len(result.Diff))
+	}
+}
+
+func TestListCommits_MergeBaseExcludesBaseBranch(t *testing.T) {
+	dir := setupTestRepo(t)
+	origDir, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("Chdir: %v", err)
+	}
+	defer func() { _ = os.Chdir(origDir) }()
+
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@test.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@test.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("command %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	baseBranch := run("git", "rev-parse", "--abbrev-ref", "HEAD")
+
+	// Create feature branch with one commit.
+	run("git", "checkout", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(dir, "feat.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile feat.go: %v", err)
+	}
+	run("git", "add", "feat.go")
+	run("git", "commit", "-m", "feature commit")
+
+	// Add a diverging commit on the base branch.
+	run("git", "checkout", baseBranch)
+	if err := os.WriteFile(filepath.Join(dir, "base.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile base.go: %v", err)
+	}
+	run("git", "add", "base.go")
+	run("git", "commit", "-m", "base-only commit")
+
+	// Both two-dot with mergeBase=true and explicit three-dot must return ONLY feature's commit.
+	for _, tc := range []struct {
+		rev       string
+		mergeBase bool
+	}{
+		{baseBranch + "..feature", true},
+		{baseBranch + "...feature", true},
+		{baseBranch + "...feature", false},
+	} {
+		commits, err := ListCommits(tc.rev, tc.mergeBase)
+		if err != nil {
+			t.Fatalf("ListCommits(%q, %v) error: %v", tc.rev, tc.mergeBase, err)
+		}
+		if len(commits) != 1 || commits[0].Subject != "feature commit" {
+			t.Errorf("ListCommits(%q, %v) = %+v, want only [feature commit]", tc.rev, tc.mergeBase, commits)
+		}
+	}
+}
+
+func TestGetRepoMeta_UnbornAndWithRepo(t *testing.T) {
+	// Non-git directory returns error.
+	nonRepo := t.TempDir()
+	if _, err := GetRepoMeta(WithRepo(context.Background(), nonRepo, nil)); err == nil {
+		t.Error("expected error for non-git directory")
+	}
+
+	// Fresh git init with no commits (unborn HEAD) returns Root with empty Head/Branch.
+	unborn := t.TempDir()
+	gitIn(t, unborn, "init", "-q")
+	meta, err := GetRepoMeta(WithRepo(context.Background(), unborn, nil))
+	if err != nil {
+		t.Fatalf("unborn repo GetRepoMeta: %v", err)
+	}
+	if meta.Root == "" || meta.Head != "" || meta.Branch != "" {
+		t.Errorf("unborn meta = %+v, want non-empty Root and empty Head/Branch", meta)
+	}
+
+	// Repo with a commit returns Root, Head, and Branch via the single rev-parse fast path.
+	writeIn(t, unborn, "main.go", "package main\n\nfunc main() {}\n")
+	writeIn(t, unborn, "bin.dat", string([]byte{0x00, 0x01, 0x02}))
+	gitIn(t, unborn, "add", ".")
+	gitIn(t, unborn, "commit", "-q", "-m", "initial")
+
+	repoCtx := WithRepo(context.Background(), unborn, nil)
+	meta2, err := GetRepoMeta(repoCtx)
+	if err != nil {
+		t.Fatalf("committed repo GetRepoMeta: %v", err)
+	}
+	wantHead, err := gitOutputCtx(repoCtx, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("rev-parse HEAD: %v", err)
+	}
+	wantHead = strings.TrimSpace(wantHead)
+	if meta2.Root == "" || meta2.Head != wantHead || meta2.Branch == "" {
+		t.Errorf("committed meta = %+v, want Root, Head %q, and Branch", meta2, wantHead)
+	}
+
+	// Codebase and ListCommitsCtx respect WithRepo without os.Chdir, skipping binary files.
+	res, err := Codebase(repoCtx, DiffOptions{NoAutoExclude: true})
+	if err != nil {
+		t.Fatalf("Codebase with WithRepo: %v", err)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "main.go" || !strings.Contains(res.Diff, "func main()") {
+		t.Errorf("Codebase with WithRepo = files:%v diff:%q", res.Files, res.Diff)
+	}
+
+	commits, err := ListCommitsCtx(repoCtx, "HEAD", false)
+	if err != nil {
+		t.Fatalf("ListCommitsCtx with WithRepo: %v", err)
+	}
+	if len(commits) != 1 || commits[0].Subject != "initial" {
+		t.Errorf("ListCommitsCtx = %+v, want [initial]", commits)
 	}
 }

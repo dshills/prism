@@ -25,7 +25,8 @@ func TestOllama_Review(t *testing.T) {
 	}))
 	defer server.Close()
 
-	o := &Ollama{
+	o := &OpenAI{
+		name:    "ollama",
 		model:   "llama3",
 		baseURL: server.URL,
 		client:  server.Client(),
@@ -63,7 +64,8 @@ func TestOllama_ReviewWithAPIKey(t *testing.T) {
 	}))
 	defer server.Close()
 
-	o := &Ollama{
+	o := &OpenAI{
+		name:    "ollama",
 		apiKey:  "test-ollama-key",
 		model:   "llama3",
 		baseURL: server.URL,
@@ -91,7 +93,8 @@ func TestOllama_ServerError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	o := &Ollama{
+	o := &OpenAI{
+		name:    "ollama",
 		model:   "llama3",
 		baseURL: server.URL,
 		client:  server.Client(),
@@ -119,7 +122,8 @@ func TestOllama_EmptyResponse(t *testing.T) {
 	}))
 	defer server.Close()
 
-	o := &Ollama{
+	o := &OpenAI{
+		name:    "ollama",
 		model:   "llama3",
 		baseURL: server.URL,
 		client:  server.Client(),
@@ -135,7 +139,7 @@ func TestOllama_EmptyResponse(t *testing.T) {
 }
 
 func TestOllama_Name(t *testing.T) {
-	o := &Ollama{}
+	o := &OpenAI{name: "ollama"}
 	if o.Name() != "ollama" {
 		t.Errorf("Name() = %q, want %q", o.Name(), "ollama")
 	}

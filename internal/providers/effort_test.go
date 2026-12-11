@@ -46,7 +46,7 @@ func newTestProvider(name string, srv *httptest.Server) Reviewer {
 	case "openai":
 		return &OpenAI{apiKey: "k", model: "gpt", baseURL: srv.URL, client: srv.Client()}
 	case "ollama":
-		return &Ollama{model: "m", baseURL: srv.URL, client: srv.Client()}
+		return &OpenAI{name: "ollama", model: "m", baseURL: srv.URL, client: srv.Client()}
 	case "anthropic":
 		return &Anthropic{apiKey: "k", model: "c", client: rewrite}
 	default:
@@ -153,7 +153,7 @@ func TestEffort_UnnamedRefusal(t *testing.T) {
 				}
 				openaiAnswer(w, "[]")
 			})
-			o := &Ollama{model: "m", baseURL: srv.URL, client: srv.Client()}
+			o := &OpenAI{name: "ollama", model: "m", baseURL: srv.URL, client: srv.Client()}
 			if _, err := o.Review(context.Background(), ReviewRequest{UserPrompt: "x", Output: testOutput, Effort: "low"}); err != nil {
 				t.Fatal(err)
 			}
@@ -254,5 +254,101 @@ func TestAnthropic_SystemPromptCaching(t *testing.T) {
 	b := blocks[0].(map[string]any)
 	if b["text"] != long || b["cache_control"].(map[string]any)["type"] != "ephemeral" {
 		t.Errorf("block = %v", b)
+	}
+}
+
+func TestOpenRouter_AnthropicCacheControl(t *testing.T) {
+	rs := &recordingServer{}
+	srv := rs.start(t, func(_ map[string]any, w http.ResponseWriter) { _, _ = io.WriteString(w, answers["openai"]) })
+	long := strings.Repeat("review rule. ", anthropicCacheMinChars/10)
+
+	// Anthropic model on OpenRouter gets cache_control content parts for long system prompts.
+	orAnthropic := &OpenAI{name: "openrouter", apiKey: "k", model: "anthropic/claude-sonnet-4.6", baseURL: srv.URL, client: srv.Client()}
+	if _, err := orAnthropic.Review(context.Background(), ReviewRequest{SystemPrompt: long, UserPrompt: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	// Non-Anthropic model on OpenRouter keeps plain string system prompt.
+	orOther := &OpenAI{name: "openrouter", apiKey: "k", model: "openai/gpt-5", baseURL: srv.URL, client: srv.Client()}
+	if _, err := orOther.Review(context.Background(), ReviewRequest{SystemPrompt: long, UserPrompt: "x"}); err != nil {
+		t.Fatal(err)
+	}
+
+	reqs := rs.requests()
+	msgs0 := reqs[0]["messages"].([]any)
+	sysContent0, ok := msgs0[0].(map[string]any)["content"].([]any)
+	if !ok || len(sysContent0) != 1 {
+		t.Fatalf("openrouter anthropic system content = %#v, want 1-element content array", msgs0[0].(map[string]any)["content"])
+	}
+	part0 := sysContent0[0].(map[string]any)
+	if part0["text"] != long || part0["cache_control"].(map[string]any)["type"] != "ephemeral" {
+		t.Errorf("openrouter anthropic part = %#v", part0)
+	}
+	msgs1 := reqs[1]["messages"].([]any)
+	if s, ok := msgs1[0].(map[string]any)["content"].(string); !ok || s != long {
+		t.Errorf("openrouter non-anthropic system content = %#v, want plain string", msgs1[0].(map[string]any)["content"])
+	}
+}
+
+func TestOpenAI_PromptCacheKey(t *testing.T) {
+	rs := &recordingServer{}
+	srv := rs.start(t, func(_ map[string]any, w http.ResponseWriter) { _, _ = io.WriteString(w, answers["openai"]) })
+	rewrite := &http.Client{Transport: &rewriteTransport{base: srv.Client().Transport, baseURL: srv.URL}}
+
+	// Official OpenAI endpoint sends prompt_cache_key.
+	official := &OpenAI{apiKey: "k", model: "gpt-5", baseURL: defaultOpenAIURL, client: rewrite}
+	if _, err := official.Review(context.Background(), ReviewRequest{SystemPrompt: "sys", UserPrompt: "x", CacheKey: "prism-deadbeef"}); err != nil {
+		t.Fatal(err)
+	}
+	// Custom OpenAI-compatible endpoint omits prompt_cache_key.
+	custom := &OpenAI{apiKey: "k", model: "gpt-5", baseURL: srv.URL, client: srv.Client()}
+	if _, err := custom.Review(context.Background(), ReviewRequest{SystemPrompt: "sys", UserPrompt: "x", CacheKey: "prism-deadbeef"}); err != nil {
+		t.Fatal(err)
+	}
+
+	reqs := rs.requests()
+	if got := reqs[0]["prompt_cache_key"]; got != "prism-deadbeef" {
+		t.Errorf("official openai prompt_cache_key = %v, want prism-deadbeef", got)
+	}
+	if got, exists := reqs[1]["prompt_cache_key"]; exists {
+		t.Errorf("custom endpoint should omit prompt_cache_key, got %v", got)
+	}
+}
+
+func TestGemini25_ThinkingBudget(t *testing.T) {
+	rs := &recordingServer{}
+	srv := rs.start(t, func(_ map[string]any, w http.ResponseWriter) { _, _ = io.WriteString(w, answers["gemini"]) })
+	rewrite := &http.Client{Transport: &rewriteTransport{base: srv.Client().Transport, baseURL: srv.URL}}
+
+	g := &Gemini{apiKey: "k", model: "gemini-2.5-flash", client: rewrite}
+	for _, tc := range []struct {
+		effort    string
+		maxTokens int
+		want      float64
+	}{
+		{"none", 32768, 0},
+		{"minimal", 32768, 512},
+		{"low", 32768, 1024},
+		{"medium", 32768, 4096},
+		{"high", 32768, 8192},
+		{"xhigh", 32768, 16384},
+		// With default 4096 maxOutputTokens, high is clamped to 2048 so output tokens remain.
+		{"high", 0, 2048},
+	} {
+		if _, err := g.Review(context.Background(), ReviewRequest{UserPrompt: "x", MaxTokens: tc.maxTokens, Effort: tc.effort}); err != nil {
+			t.Fatalf("effort %q: %v", tc.effort, err)
+		}
+	}
+	reqs := rs.requests()
+	wantBudgets := []float64{0, 512, 1024, 4096, 8192, 16384, 2048}
+	for i, want := range wantBudgets {
+		gc := reqs[i]["generationConfig"].(map[string]any)
+		tc := gc["thinkingConfig"].(map[string]any)
+		if _, hasLevel := tc["thinkingLevel"]; hasLevel {
+			t.Errorf("req %d sent thinkingLevel on gemini-2.5: %v", i, tc)
+		}
+		got, ok := tc["thinkingBudget"].(float64)
+		if !ok || got != want {
+			t.Errorf("req %d thinkingBudget = %v, want %v", i, tc["thinkingBudget"], want)
+		}
 	}
 }

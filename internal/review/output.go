@@ -34,7 +34,7 @@ func findingSchema() *providers.Schema {
 			{Name: "category", Schema: &providers.Schema{Type: "string", Enum: categories}},
 			{Name: "title", Schema: str("Short descriptive title")},
 			{Name: "message", Schema: str("What is wrong and why it matters")},
-			{Name: "suggestion", Schema: str("How to fix it, with code if helpful")},
+			{Name: "suggestion", Schema: str("How to fix it (1 short sentence when fix is populated; do not repeat fix.after)")},
 			{Name: "confidence", Schema: &providers.Schema{Type: "number", Description: "Confidence from 0.0 to 1.0"}},
 			{Name: "path", Schema: str("Relative file path")},
 			{Name: "startLine", Schema: &providers.Schema{Type: "integer"}},

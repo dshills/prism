@@ -22,13 +22,18 @@ const maxRetryAfter = 60 * time.Second
 type rateLimitError struct {
 	// retryAfter is the wait the server asked for (0 when it gave none).
 	retryAfter time.Duration
+	body       string
 }
 
 func (e *rateLimitError) Error() string {
+	msg := "rate limited"
 	if e.retryAfter > 0 {
-		return fmt.Sprintf("rate limited (retry after %s)", e.retryAfter)
+		msg = fmt.Sprintf("rate limited (retry after %s)", e.retryAfter)
 	}
-	return "rate limited"
+	if e.body != "" {
+		return msg + ": " + e.body
+	}
+	return msg
 }
 
 type serverError struct {
@@ -56,9 +61,34 @@ func IsAuthError(err error) bool {
 	return errors.As(err, &ae)
 }
 
-// newRateLimitError is the error for a 429 response with header h.
-func newRateLimitError(h http.Header) *rateLimitError {
-	return &rateLimitError{retryAfter: parseRetryAfter(h, time.Now())}
+// newRateLimitError is the error for a 429 response with header h and optional body.
+func newRateLimitError(h http.Header, body string) *rateLimitError {
+	return &rateLimitError{
+		retryAfter: parseRetryAfter(h, time.Now()),
+		body:       trimSnippet(body, maxRateLimitBodySnippet),
+	}
+}
+
+type rateLimitHookKey struct{}
+
+// WithRateLimitHook attaches a callback to ctx that is invoked whenever any
+// provider receives an HTTP 429 response with the suggested pause duration.
+// Callers can wire this to ratelimit.Limiter.Pause so concurrent workers pause
+// together instead of hammering a rate-limited endpoint.
+func WithRateLimitHook(ctx context.Context, fn func(time.Duration)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, rateLimitHookKey{}, fn)
+}
+
+func notifyRateLimit(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if fn, ok := ctx.Value(rateLimitHookKey{}).(func(time.Duration)); ok && fn != nil {
+		fn(d)
+	}
 }
 
 // newServerError is the error for a 5xx response with header h and body.

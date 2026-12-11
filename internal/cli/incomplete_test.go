@@ -103,7 +103,7 @@ func TestPerCommit_FailedCommitIsIncomplete(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Provider, cfg.Model, cfg.Format, cfg.FailOn = "openai", "test-model", "json", "none"
-	cfg.Cache.Enabled = false
+	cfg.Cache.Enabled = config.Bool(false)
 	runPerCommitReview(context.Background(), "HEAD~3..HEAD", cfg)
 
 	if exitCode != ExitIncomplete {

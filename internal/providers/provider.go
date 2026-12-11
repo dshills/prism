@@ -20,6 +20,9 @@ type ReviewRequest struct {
 	// Output, when set, asks for a response matching its schema in the
 	// provider's structured-output mode (see Output).
 	Output *Output
+	// CacheKey, when set, is an optional routing key (e.g., OpenAI's
+	// prompt_cache_key) shared by requests with an identical prompt prefix.
+	CacheKey string
 }
 
 // ReviewResponse contains the raw response from an LLM.
@@ -54,6 +57,10 @@ type Usage struct {
 	// CachedInputTokens is the part of InputTokens read from a prompt
 	// cache, where the provider reports it.
 	CachedInputTokens int `json:"cachedInput,omitempty"`
+	// CacheCreationInputTokens is the part of InputTokens written into a
+	// prompt cache, where the provider reports it (e.g., Anthropic's
+	// cache_creation_input_tokens).
+	CacheCreationInputTokens int `json:"cacheCreationInput,omitempty"`
 	// ReportedCostUSD is what the call cost in US dollars, where the
 	// provider reports it (OpenRouter's usage.cost). It is the charge
 	// itself, so it wins over a price table's estimate. CostReported tells a
@@ -77,6 +84,7 @@ func (u *Usage) Add(o Usage) {
 	u.OutputTokens += o.OutputTokens
 	u.ReasoningTokens += o.ReasoningTokens
 	u.CachedInputTokens += o.CachedInputTokens
+	u.CacheCreationInputTokens += o.CacheCreationInputTokens
 	u.ReportedCostUSD += o.ReportedCostUSD
 	u.CostReported = u.CostReported || o.CostReported
 	u.CostMissing = u.CostMissing || o.CostMissing

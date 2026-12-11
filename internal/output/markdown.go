@@ -53,7 +53,7 @@ func (m *MarkdownWriter) Write(w io.Writer, report *review.Report) error {
 	}
 
 	// Collapsible sections by severity
-	grouped := groupFindingsBySeverity(report.Findings)
+	grouped := groupBySeverity(report.Findings)
 	for _, sev := range []review.Severity{review.SeverityHigh, review.SeverityMedium, review.SeverityLow} {
 		findings := grouped[sev]
 		if len(findings) == 0 {
@@ -66,7 +66,7 @@ func (m *MarkdownWriter) Write(w io.Writer, report *review.Report) error {
 		ew.printf("<details>\n<summary>%s %s (%d)</summary>\n\n", icon, label, len(findings))
 
 		for _, f := range findings {
-			loc := mdPrimaryLocation(f)
+			loc := primaryLocation(f)
 			ew.printf("### %s%s\n\n", f.Title, deltaMark(f))
 			if loc.Commit != "" {
 				ew.printf("**`%s:%d-%d`** | %s | Confidence: %.0f%% | Commit: `%s` | ID: `%s`\n\n",
@@ -113,39 +113,11 @@ func (m *MarkdownWriter) Write(w io.Writer, report *review.Report) error {
 // Returns an empty string when no provenance is recorded (legacy reports,
 // empty diffs) so the heading stays clean.
 func provenanceSuffix(provenance []review.Provenance) string {
-	if len(provenance) == 0 {
+	label := provenanceLabel(provenance)
+	if label == "" {
 		return ""
 	}
-	parts := make([]string, 0, len(provenance))
-	for _, p := range provenance {
-		switch {
-		case p.Provider != "" && p.Model != "":
-			parts = append(parts, p.Provider+"/"+p.Model)
-		case p.Model != "":
-			parts = append(parts, p.Model)
-		case p.Provider != "":
-			parts = append(parts, p.Provider)
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return " (AI-generated: " + strings.Join(parts, ", ") + ")"
-}
-
-func groupFindingsBySeverity(findings []review.Finding) map[review.Severity][]review.Finding {
-	m := make(map[review.Severity][]review.Finding)
-	for _, f := range findings {
-		m[f.Severity] = append(m[f.Severity], f)
-	}
-	return m
-}
-
-func mdPrimaryLocation(f review.Finding) review.Location {
-	if len(f.Locations) > 0 {
-		return f.Locations[0]
-	}
-	return review.Location{Path: "unknown"}
+	return " (AI-generated: " + label + ")"
 }
 
 func mdSeverityIcon(s review.Severity) string {
@@ -233,7 +205,7 @@ func writeMarkdownDelta(ew *errWriter, report *review.Report) {
 	}
 	ew.printf("\n<details><summary>Resolved %d finding(s)</summary>\n\n", len(d.Resolved))
 	for _, f := range d.Resolved {
-		loc := mdPrimaryLocation(f)
+		loc := primaryLocation(f)
 		ew.printf("- `%s:%d` %s\n", loc.Path, loc.Lines.Start, f.Title)
 	}
 	ew.println("\n</details>")
@@ -247,7 +219,7 @@ func writeMarkdownSuppressed(ew *errWriter, report *review.Report) {
 	}
 	ew.printf("\n<details><summary>Suppressed %d accepted finding(s)</summary>\n\n", len(report.Suppressed))
 	for _, s := range report.Suppressed {
-		loc := mdPrimaryLocation(s.Finding)
+		loc := primaryLocation(s.Finding)
 		ew.printf("- `%s:%d` %s — %s%s\n", loc.Path, loc.Lines.Start, s.Finding.Title, suppressionSource(s), suppressionReason(s))
 	}
 	ew.println("\n</details>")
@@ -260,7 +232,7 @@ func writeMarkdownDiscarded(ew *errWriter, report *review.Report) {
 	}
 	ew.printf("\n<details><summary>Discarded %d finding(s) that failed verification</summary>\n\n", len(report.Discarded))
 	for _, d := range report.Discarded {
-		loc := mdPrimaryLocation(d.Finding)
+		loc := primaryLocation(d.Finding)
 		ew.printf("- `%s:%d` %s — %s\n", loc.Path, loc.Lines.Start, d.Finding.Title, d.Reason)
 	}
 	ew.println("\n</details>")

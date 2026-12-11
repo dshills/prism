@@ -115,13 +115,13 @@ func integrationConfig(provider, model, cacheDir string) config.Config {
 	cfg.MaxFindings = 20
 	cfg.FailOn = "high"
 	cfg.Format = "json"
-	cfg.Privacy.RedactSecrets = false // test diff has no secrets
+	cfg.Privacy.RedactSecrets = config.Bool(false) // test diff has no secrets
 	if cacheDir != "" {
-		cfg.Cache.Enabled = true
+		cfg.Cache.Enabled = config.Bool(true)
 		cfg.Cache.Dir = cacheDir
 		cfg.Cache.TTLSeconds = 3600
 	} else {
-		cfg.Cache.Enabled = false
+		cfg.Cache.Enabled = config.Bool(false)
 	}
 	return cfg
 }

@@ -14,9 +14,34 @@ func TestWidenSections(t *testing.T) {
 	wideB := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1,999 +1,999 @@\n" + strings.Repeat(" line\n", widenSlack)
 	plainC := "diff --git a/c.go b/c.go\n--- a/c.go\n+++ b/c.go\n@@ -1 +1 @@\n-m\n+n\n"
 
-	got, n := widenSections(plainA+plainB+plainC, wideA+wideB)
+	got, n := widenSections(plainA+plainB+plainC, wideA+wideB, 0)
 	if want := wideA + plainB + plainC; got != want || n != 1 {
 		t.Errorf("widened %d:\n%s\nwant a.go widened, b.go too large to widen, c.go missing from the wide diff", n, got)
+	}
+}
+
+func TestWidenSections_RespectsMaxDiffBytes(t *testing.T) {
+	plainA := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -5,1 +5,1 @@\n-x\n+y\n"
+	wideA := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,6 +1,6 @@\n" + strings.Repeat(" line\n", 10)
+	plainB := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -5,1 +5,1 @@\n-p\n+q\n"
+	wideB := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1,6 +1,6 @@\n" + strings.Repeat(" line\n", 10)
+
+	plain := plainA + plainB
+	wide := wideA + wideB
+	// Budget allows widening A but not both A and B.
+	maxBytes := len(wideA) + len(plainB) + 5
+	got, n := widenSections(plain, wide, maxBytes)
+	if n != 1 || got != wideA+plainB {
+		t.Errorf("budgeted widen: n=%d, len=%d (max %d), want only a.go widened", n, len(got), maxBytes)
+	}
+	if len(got) > maxBytes {
+		t.Errorf("widened diff (%d bytes) exceeded maxBytes (%d)", len(got), maxBytes)
+	}
+
+	// Budget already exhausted: nothing widened.
+	got2, n2 := widenSections(plain, wide, len(plain))
+	if n2 != 0 || got2 != plain {
+		t.Errorf("zero budget: n=%d, want 0", n2)
 	}
 }
 

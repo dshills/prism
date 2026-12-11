@@ -30,7 +30,7 @@ func NewWafer(model string) (*OpenAI, error) {
 		model:   model,
 		baseURL: chatURL(os.Getenv("WAFER_API_URL"), defaultWaferURL),
 		// Reasoning models can think for minutes before answering.
-		client: &http.Client{Timeout: 900 * time.Second},
+		client: newHTTPClient(900 * time.Second),
 	}, nil
 }
 
@@ -69,7 +69,7 @@ func WaferPrices(ctx context.Context) (map[string]ModelPrice, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := newHTTPClient(30 * time.Second).Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -78,6 +78,10 @@ var limitCues = []string{"at most", "up to", "maximum", "maximum of", "maximum i
 var (
 	rateBefore = regexp.MustCompile(`\brate\b`)
 	rateUnits  = regexp.MustCompile(`^\s*(tokens?\s*)?(requests\b|rpm\b|rps\b|rpd\b|tpm\b|(per|/)\s*(\d+)?\s*(min|minutes?|s|secs?|seconds?|hours?|days?)\b)`)
+	// contextBefore marks a clause talking about prompt/input/context-window
+	// sizes rather than an output cap, preventing uncued input token counts
+	// from being mistaken for a model's output-token ceiling.
+	contextBefore = regexp.MustCompile(`\b(context\s+(length|window)|prompt\s+(is|has|tokens?|length)|input\s+tokens?|in\s+the\s+messages)\b`)
 	// newSubject before an output-limit field in a rate's clause means the
 	// field starts a statement of its own: "... and max_tokens cap 4096".
 	newSubject = regexp.MustCompile(`\b(and|but|while|whereas)\b`)
@@ -103,14 +107,7 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 		return 0, false
 	}
 	lower := strings.ToLower(re.body)
-	named := false
-	for _, f := range outputLimitFields {
-		if strings.Contains(lower, f) {
-			named = true
-			break
-		}
-	}
-	if !named {
+	if !hasOutputField(lower) {
 		return 0, false
 	}
 	exclusive := map[int]bool{} // start offsets of half-open ranges' ends
@@ -143,6 +140,10 @@ func refusedOutputLimit(err error, requested int) (int, bool) {
 			if u := rateUnits.FindStringSubmatchIndex(after); u != nil && u[8] >= 0 {
 				skip[m[1]+u[8]] = true
 			}
+			continue
+		}
+		clauseLower := strings.ToLower(re.body[clause:m[0]])
+		if contextBefore.MatchString(clauseLower) && !hasOutputField(clauseLower) {
 			continue
 		}
 		// In "4096 < 8192" the number right of "<" is only compared with.
@@ -245,6 +246,12 @@ func strictLess(before string, requested int) bool {
 func comparedLess(before string, requested int) bool {
 	less, left, numeric := lessLeft(before)
 	return less && numeric && left != requested
+}
+
+func hasOutputField(lower string) bool {
+	return slices.ContainsFunc(outputLimitFields, func(f string) bool {
+		return strings.Contains(lower, f)
+	})
 }
 
 // isRate reports whether the text around a number marks it as a rate or

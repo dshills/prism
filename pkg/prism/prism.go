@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dshills/prism/internal/config"
@@ -85,12 +83,7 @@ type ReviewResult struct {
 	Report *Report
 }
 
-type ModelInfo struct {
-	Provider string   `json:"provider"`
-	Models   []string `json:"models"`
-}
-
-var chdirMu sync.Mutex
+type ModelInfo = providers.ModelInfo
 
 func DefaultReviewOptions() ReviewOptions {
 	cfg := config.Default()
@@ -114,6 +107,13 @@ func DefaultReviewOptions() ReviewOptions {
 
 func Review(ctx context.Context, opts ReviewOptions) (*ReviewResult, error) {
 	cfg := configFromOptions(opts)
+	if opts.Mode == ModeRange && opts.PerCommit {
+		report, err := runPerCommit(ctx, opts, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return &ReviewResult{Report: report}, nil
+	}
 	diff, err := diffFromOptions(ctx, opts, cfg)
 	if err != nil {
 		return nil, err
@@ -170,14 +170,7 @@ func FailOnMet(report *Report, threshold string) bool {
 }
 
 func KnownModels() []ModelInfo {
-	return []ModelInfo{
-		{Provider: "anthropic", Models: []string{"claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"}},
-		{Provider: "openai", Models: []string{"gpt-5.3-codex", "gpt-5.3-codex-spark", "gpt-5.2-codex", "gpt-5.2", "gpt-4.1-mini", "o3-mini"}},
-		{Provider: "gemini", Models: []string{"gemini-3-flash-preview", "gemini-3-pro-preview", "gemini-2.5-flash", "gemini-2.5-pro"}},
-		{Provider: "ollama", Models: []string{"llama3.3", "llama3.2", "llama3.1", "codellama", "qwen2.5-coder", "deepseek-coder-v2"}},
-		{Provider: "wafer", Models: []string{"GLM-5.3", "GLM-5.3-Flash", "DeepSeek-V4.1-Flash", "DeepSeek-V4-Pro", "Kimi-K3"}},
-		{Provider: "openrouter", Models: []string{"openai/gpt-6.1-terra", "openai/gpt-6-luna-pro", "google/gemini-3.8-flash", "reflection/beam-1.0-501b-a23b", "nvidia/nemotron-3.5-super-vl", "openai/gpt-6.1-sol", "anthropic/claude-opus-5.5"}},
-	}
+	return providers.KnownModels()
 }
 
 func IsSupportedProvider(provider string) bool {
@@ -191,10 +184,16 @@ func IsSupportedProvider(provider string) bool {
 
 func ProviderForModel(model string) string {
 	model = strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(model, "hf.co/") || strings.HasPrefix(model, "huggingface.co/") {
+		return "ollama"
+	}
+	if vendor, rest, ok := strings.Cut(model, "/"); ok && vendor != "" && rest != "" && !strings.Contains(vendor, ".") && !strings.Contains(rest, "/") {
+		return "openrouter"
+	}
 	switch {
 	case strings.HasPrefix(model, "claude"):
 		return "anthropic"
-	case strings.HasPrefix(model, "gpt"), strings.HasPrefix(model, "o3"):
+	case strings.HasPrefix(model, "gpt"), strings.HasPrefix(model, "o3"), strings.HasPrefix(model, "o4"):
 		return "openai"
 	case strings.HasPrefix(model, "gemini"):
 		return "gemini"
@@ -254,7 +253,7 @@ func configFromOptions(opts ReviewOptions) config.Config {
 		cfg.RulesFile = opts.RulesFile
 	}
 	if opts.CacheEnabled != nil {
-		cfg.Cache.Enabled = *opts.CacheEnabled
+		cfg.Cache.Enabled = config.Bool(*opts.CacheEnabled)
 	}
 	if opts.CacheDir != "" {
 		cfg.Cache.Dir = opts.CacheDir
@@ -263,7 +262,7 @@ func configFromOptions(opts ReviewOptions) config.Config {
 		cfg.Cache.TTLSeconds = opts.CacheTTLSeconds
 	}
 	if opts.RedactSecrets != nil {
-		cfg.Privacy.RedactSecrets = *opts.RedactSecrets
+		cfg.Privacy.RedactSecrets = config.Bool(*opts.RedactSecrets)
 	}
 	if len(opts.RedactPaths) > 0 {
 		cfg.Privacy.RedactPaths = append([]string(nil), opts.RedactPaths...)
@@ -272,20 +271,12 @@ func configFromOptions(opts ReviewOptions) config.Config {
 }
 
 func diffFromOptions(ctx context.Context, opts ReviewOptions, cfg config.Config) (gitctx.DiffResult, error) {
-	diffOpts := gitctx.DiffOptions{
-		ContextLines: cfg.ContextLines,
-		MaxDiffBytes: cfg.MaxDiffBytes,
-		Include:      cfg.Include,
-		Exclude:      cfg.Exclude,
-		// Prism's own exclusion rules (lockfiles, generated code, ...).
-		NoAutoExclude: !cfg.ShouldAutoExclude(),
-		// Widen hunks to their enclosing functions.
-		FunctionContext: cfg.ShouldFunctionContext(),
-	}
+	diffOpts := review.DiffOptionsFromConfig(cfg)
 	mode := opts.Mode
 	if mode == "" {
 		mode = ModeRawDiff
 	}
+	repoCtx := repoContext(ctx, opts.RepoPath)
 	switch mode {
 	case ModeRawDiff:
 		return gitctx.DiffResult{Diff: opts.Diff, Files: append([]string(nil), opts.Files...), Mode: string(ModeRawDiff)}, nil
@@ -296,21 +287,21 @@ func diffFromOptions(ctx context.Context, opts ReviewOptions, cfg config.Config)
 		}
 		return gitctx.Snippet(opts.Snippet, path, opts.SnippetLang, opts.SnippetBase)
 	case ModeUnstaged:
-		return withRepoPath(opts.RepoPath, func() (gitctx.DiffResult, error) { return gitctx.Unstaged(ctx, diffOpts) })
+		return gitctx.Unstaged(repoCtx, diffOpts)
 	case ModeStaged:
-		return withRepoPath(opts.RepoPath, func() (gitctx.DiffResult, error) { return gitctx.Staged(ctx, diffOpts) })
+		return gitctx.Staged(repoCtx, diffOpts)
 	case ModeCommit:
 		if opts.Revision == "" {
 			return gitctx.DiffResult{}, fmt.Errorf("revision is required for commit mode")
 		}
-		return withRepoPath(opts.RepoPath, func() (gitctx.DiffResult, error) { return gitctx.Commit(ctx, opts.Revision, opts.Parent, diffOpts) })
+		return gitctx.Commit(repoCtx, opts.Revision, opts.Parent, diffOpts)
 	case ModeRange:
 		if opts.Revision == "" {
 			return gitctx.DiffResult{}, fmt.Errorf("revision is required for range mode")
 		}
-		return withRepoPath(opts.RepoPath, func() (gitctx.DiffResult, error) { return gitctx.Range(ctx, opts.Revision, opts.MergeBase, diffOpts) })
+		return gitctx.Range(repoCtx, opts.Revision, opts.MergeBase, diffOpts)
 	case ModeCodebase:
-		return withRepoPath(opts.RepoPath, func() (gitctx.DiffResult, error) { return gitctx.Codebase(ctx, diffOpts) })
+		return gitctx.Codebase(repoCtx, diffOpts)
 	default:
 		return gitctx.DiffResult{}, fmt.Errorf("unsupported review mode: %s", mode)
 	}
@@ -334,7 +325,12 @@ func runReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config, o
 }
 
 func runCompare(ctx context.Context, diff gitctx.DiffResult, cfg config.Config, models []string, maxFindingsPerFile int) (*Report, error) {
-	cr, err := review.RunCompareWithOptions(ctx, diff, models, cfg, review.CompareOptions{AlwaysChunk: diff.Mode == string(ModeCodebase)})
+	start := time.Now()
+	var opts review.CompareOptions
+	if diff.Mode == string(ModeCodebase) {
+		opts = review.CodebaseCompareOptions(maxFindingsPerFile)
+	}
+	cr, err := review.RunCompareWithOptions(ctx, diff, models, cfg, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -342,8 +338,7 @@ func runCompare(ctx context.Context, diff gitctx.DiffResult, cfg config.Config, 
 	if err != nil {
 		return nil, err
 	}
-	_ = maxFindingsPerFile
-	report := review.BuildReport(diff, findings, cr.LLMMs, 0)
+	report := review.BuildReport(diff, findings, cr.LLMMs, time.Since(start).Milliseconds())
 	report.Discarded = discarded
 	report.Suppressed = suppressed
 	report.Provenance = compareProvenance(models)
@@ -365,70 +360,56 @@ func runPerCommit(ctx context.Context, opts ReviewOptions, cfg config.Config) (*
 		discarded   = []review.Discard{}
 		suppressed  = []review.Suppression{}
 	)
-	err := withRepoPathNoResult(opts.RepoPath, func() error {
-		commits, err := gitctx.ListCommits(opts.Revision, opts.MergeBase)
-		if err != nil {
-			return err
-		}
-		diffOpts := gitctx.DiffOptions{
-			ContextLines: cfg.ContextLines,
-			MaxDiffBytes: cfg.MaxDiffBytes,
-			Include:      cfg.Include,
-			Exclude:      cfg.Exclude,
-			// Prism's own exclusion rules (lockfiles, generated code, ...).
-			NoAutoExclude: !cfg.ShouldAutoExclude(),
-			// Widen hunks to their enclosing functions.
-			FunctionContext: cfg.ShouldFunctionContext(),
-		}
-		// Commits are reviewed several at once, sharing one rate limit, and
-		// their results gathered in commit order.
-		results := review.ReviewCommits(ctx, commits, cfg,
-			func(ctx context.Context, c gitctx.CommitInfo) (gitctx.DiffResult, error) {
-				return gitctx.Commit(ctx, c.SHA, "", diffOpts)
-			}, nil)
-		// An authentication error first: it cancels the other commits,
-		// whose errors only say so.
-		for _, r := range results {
-			if providers.IsAuthError(r.Err) {
-				return r.Err
-			}
-		}
-		for _, r := range results {
-			if r.Err != nil {
-				return r.Err
-			}
-		}
-		for _, r := range results {
-			shortSHA := r.Commit.SHA
-			if len(shortSHA) > 7 {
-				shortSHA = shortSHA[:7]
-			}
-			if r.DiffErr != nil {
-				cov.Skipped = append(cov.Skipped, review.Skip{Target: shortSHA, Reason: "error getting diff: " + r.DiffErr.Error()})
-				continue
-			}
-			report := r.Report
-			if report == nil {
-				continue // empty diff
-			}
-			cov.Add(report.Coverage, reviewed == 0)
-			reviewed++
-			for i := range report.Findings {
-				for j := range report.Findings[i].Locations {
-					report.Findings[i].Locations[j].Commit = shortSHA
-				}
-			}
-			allFindings = append(allFindings, report.Findings...)
-			discarded = append(discarded, review.StampCommit(report.Discarded, shortSHA)...)
-			suppressed = append(suppressed, review.StampSuppressedCommit(report.Suppressed, shortSHA)...)
-			totalLLMMs += report.Timing.LLMMs
-		}
-		meta, _ = gitctx.GetRepoMeta(ctx)
-		return nil
-	})
+	repoCtx := repoContext(ctx, opts.RepoPath)
+	commits, err := gitctx.ListCommitsCtx(repoCtx, opts.Revision, opts.MergeBase)
 	if err != nil {
 		return nil, err
 	}
+	diffOpts := review.DiffOptionsFromConfig(cfg)
+	// Commits are reviewed several at once, sharing one rate limit, and
+	// their results gathered in commit order.
+	results := review.ReviewCommits(repoCtx, commits, cfg,
+		func(ctx context.Context, c gitctx.CommitInfo) (gitctx.DiffResult, error) {
+			return gitctx.Commit(ctx, c.SHA, "", diffOpts)
+		}, nil)
+	// An authentication error first: it cancels the other commits,
+	// whose errors only say so.
+	for _, r := range results {
+		if providers.IsAuthError(r.Err) {
+			return nil, r.Err
+		}
+	}
+	for _, r := range results {
+		if r.Err != nil {
+			return nil, r.Err
+		}
+	}
+	for _, r := range results {
+		shortSHA := r.Commit.SHA
+		if len(shortSHA) > 7 {
+			shortSHA = shortSHA[:7]
+		}
+		if r.DiffErr != nil {
+			cov.Skipped = append(cov.Skipped, review.Skip{Target: shortSHA, Reason: "error getting diff: " + r.DiffErr.Error()})
+			continue
+		}
+		report := r.Report
+		if report == nil {
+			continue // empty diff
+		}
+		cov.Add(report.Coverage, reviewed == 0)
+		reviewed++
+		for i := range report.Findings {
+			for j := range report.Findings[i].Locations {
+				report.Findings[i].Locations[j].Commit = shortSHA
+			}
+		}
+		allFindings = append(allFindings, report.Findings...)
+		discarded = append(discarded, review.StampCommit(report.Discarded, shortSHA)...)
+		suppressed = append(suppressed, review.StampSuppressedCommit(report.Suppressed, shortSHA)...)
+		totalLLMMs += report.Timing.LLMMs
+	}
+	meta, _ = gitctx.GetRepoMeta(repoCtx)
 	allFindings = review.DeduplicateFindings(allFindings)
 	review.SortFindings(allFindings)
 	if cfg.MaxFindings > 0 && len(allFindings) > cfg.MaxFindings {
@@ -442,28 +423,11 @@ func runPerCommit(ctx context.Context, opts ReviewOptions, cfg config.Config) (*
 	return report, nil
 }
 
-func withRepoPath(repoPath string, fn func() (gitctx.DiffResult, error)) (gitctx.DiffResult, error) {
+func repoContext(ctx context.Context, repoPath string) context.Context {
 	if repoPath == "" {
-		return fn()
+		return ctx
 	}
-	chdirMu.Lock()
-	defer chdirMu.Unlock()
-	wd, err := os.Getwd()
-	if err != nil {
-		return gitctx.DiffResult{}, err
-	}
-	if err := os.Chdir(repoPath); err != nil {
-		return gitctx.DiffResult{}, err
-	}
-	defer func() { _ = os.Chdir(wd) }()
-	return fn()
-}
-
-func withRepoPathNoResult(repoPath string, fn func() error) error {
-	_, err := withRepoPath(repoPath, func() (gitctx.DiffResult, error) {
-		return gitctx.DiffResult{}, fn()
-	})
-	return err
+	return gitctx.WithRepo(ctx, repoPath, nil)
 }
 
 func compareProvenance(models []string) []Provenance {

@@ -2,7 +2,6 @@ package providers
 
 import (
 	"fmt"
-	"net/http"
 	"os"
 	"time"
 )
@@ -29,6 +28,6 @@ func NewOpenRouter(model string) (*OpenAI, error) {
 		model:   model,
 		baseURL: chatURL(os.Getenv("OPENROUTER_API_URL"), defaultOpenRouterURL),
 		// Reasoning models can think for minutes before answering.
-		client: &http.Client{Timeout: 900 * time.Second},
+		client: newHTTPClient(900 * time.Second),
 	}, nil
 }
