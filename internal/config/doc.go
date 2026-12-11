@@ -7,5 +7,8 @@
 //  4. Built-in defaults
 //
 // Use [Load] to obtain a merged [Config], [Init] to write a default config
-// file, and [Set] to update a single key in the config file.
+// file, and [Set] to update a single key in the config file ([Set] refuses to
+// overwrite corrupt JSON config files). Optional boolean settings such as
+// [CacheConfig.Enabled] and [PrivacyConfig.RedactSecrets] use *bool pointers
+// (constructed with [Bool]) so explicit false overrides built-in defaults.
 package config

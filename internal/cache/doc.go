@@ -6,6 +6,7 @@
 // skipped on read and removed during cache-clear operations.
 //
 // The default cache directory is $XDG_CACHE_HOME/prism (or the OS-appropriate
-// equivalent). All payloads stored in the cache have already been through
-// secret redaction.
+// equivalent), created with 0700 permissions. Entries are written atomically
+// via a 0600 temporary file and rename. All payloads stored in the cache have
+// already been through secret redaction.
 package cache

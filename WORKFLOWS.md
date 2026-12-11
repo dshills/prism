@@ -38,6 +38,22 @@ prism review staged --compare anthropic:claude-sonnet-4-6,openai:gpt-5.2,gemini:
 
 Consensus findings (flagged by 2+ models) are almost always real issues.
 
+## Agent-friendly output & iterative fix loops
+
+When an AI coding agent invokes Prism as a subprocess (non-TTY stdout), `--format json` automatically emits compact single-line JSON to save context tokens. Pair it with `--slim`, `--min-severity`, and `--since last` for tight fix loops:
+
+```bash
+# First pass: compact JSON, slim metadata, only medium/high findings
+prism review staged --format json --slim --min-severity medium --fail-on high
+
+# After fixing findings: see only new findings and what was resolved
+prism review staged --format json --slim --since last --only-new --fail-on high
+```
+
+- `--compact` is enabled automatically whenever `--format json` writes to a pipe or subprocess; pass `--verbose` if you need indented output or full `discarded`/`suppressed`/`delta.resolved` payloads.
+- `--min-severity` tells the model not to spend output tokens writing findings below your threshold.
+- `--since last --only-new` keeps follow-up reviews focused on regressions rather than repeating already-seen findings.
+
 ## Pre-commit hook (automatic)
 
 The most seamless integration — every commit gets reviewed, whether you or Claude Code made the changes:
@@ -83,6 +99,7 @@ The SARIF output integrates with GitHub's code scanning, so findings appear as i
 | Task | Approach |
 |------|----------|
 | Quick bug fix | `prism review staged` before commit |
+| Iterative agent fix loop | `prism review staged --format json --slim --since last --only-new --fail-on high` |
 | New feature | Compare mode with 2-3 providers |
 | Security-sensitive code | Compare mode + `--fail-on medium` + rules file with `"focus": ["security"]` |
 | Large refactor | Let the pre-commit hook catch issues incrementally |

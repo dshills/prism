@@ -13,9 +13,9 @@ Prism is **diff-centric** — it reviews only what changed, not your entire repo
 - **4 output formats**: text, JSON, markdown (PR-comment-ready), and SARIF v2.1.0 — all carry AI provenance (provider/model per finding plus a top-level `_provenance` list) so downstream dashboards can distinguish AI findings from deterministic-analyzer output
 - **Multi-model compare mode**: run multiple models in parallel and see consensus vs. unique findings
 - **Model evaluation**: `prism eval` ranks models on a built-in corpus of seeded bugs by bugs caught, false positives, time and cost
-- **Secret redaction**: API keys, JWTs, private keys, and database credentials are automatically replaced with `[REDACTED]` before being sent to any provider
+- **Secret & path redaction**: API keys, JWTs, PEM/PGP private-key blocks, and database credentials are automatically replaced with `[REDACTED]`, and files matching `privacy.redactPaths` are omitted before anything is sent to a provider
 - **Rules packs**: customize severity overrides, focus areas, and required checks, globally or for parts of the repository (`sets` with `paths` globs)
-- **Language guidance**: the prompt carries review guidance for the languages a chunk covers (Go, Python, JS/TS, Rust, Java, C/C++, Shell, SQL), including each one's common false positives
+- **Language guidance**: the prompt carries review guidance for the languages the review covers (Go, Python, JS/TS, Rust, Java, C/C++, Shell, SQL), including each one's common false positives
 - **Accuracy checks**: quoted evidence and Go compile claims are verified, and `--confirm-blocking` asks a second model about each finding that would fail the run
 - **Calibration**: `prism findings confirm|dismiss` records whether findings were real, and later findings carry their category's confirm rate
 - **Suppression and deltas**: a committed baseline and inline `prism:ignore` comments accept findings, and `--since`/`--only-new` compare with an earlier review
@@ -24,7 +24,7 @@ Prism is **diff-centric** — it reviews only what changed, not your entire repo
 - **Pre-commit hook**: install/uninstall with `prism hook install`
 - **GitHub PR integration**: post review findings as PR comments, or post a checked report with `prism github post-comments`
 - **Caching**: file-based cache with SHA-256 keys and configurable TTL, per chunk, so a re-review sends only the chunks that changed
-- **Large diff handling**: diffs over `chunkBytes` (24 KB) are split into chunks of whole files, directories kept together, reviewed with bounded parallel LLM calls. Each chunk's prompt lists the files in the other chunks (counted by directory past 30 files), so the model does not report them as missing. The part shared by every chunk comes first in the prompt, so providers can cache it.
+- **Large diff handling**: diffs over `chunkBytes` (24 KB) are split into chunks of whole files, directories kept together, reviewed with bounded parallel LLM calls. Every chunk shares one invariant system prompt (carrying the union of language guidance across the review) so providers can cache it across chunks, while each chunk's user prompt lists the other files (counted by directory past 30 files) so the model does not report them as missing.
 
 ## Installation
 
@@ -101,7 +101,7 @@ prism review codebase --paths "**/*.go" --max-findings-per-file 5
 prism review codebase --exclude "**/*_test.go" --fail-on high
 ```
 
-Codebase mode reads all git-tracked, non-binary source files and reviews them as complete files rather than diffs. It always uses chunked review with bounded concurrency. Use `--paths` and `--exclude` to scope the review, and `--max-findings-per-file` to cap findings per file (default: 10).
+Codebase mode reads all git-tracked, non-binary source files and sends them as plain file sections (`=== FILE: <path> (lines 1-N) ===`) rather than synthetic unified diffs. It always uses chunked review with bounded concurrency, and tracks any truncation against `--max-diff-bytes`. Use `--paths` and `--exclude` to scope the review, and `--max-findings-per-file` to cap findings per file (default: 10).
 
 ### Multi-Model Compare
 
@@ -118,11 +118,20 @@ Each model runs through the same pipeline as a single-model review, concurrently
 ### Output Formats
 
 ```bash
-prism review staged --format text       # Human-readable (default)
-prism review staged --format json       # Full JSON report
+prism review staged --format text       # Streamlined terminal output (default)
+prism review staged --format json       # Structured JSON report
 prism review staged --format markdown   # PR-comment-friendly with collapsible sections
 prism review staged --format sarif      # SARIF v2.1.0 for CI tooling
 ```
+
+Compact and agent-friendly JSON/SARIF controls:
+```bash
+prism review staged --format json --compact   # Single-line JSON (auto-enabled on non-TTY stdout)
+prism review staged --format json --slim      # Slim discarded/suppressed/resolved metadata entries
+prism review staged --format json --verbose   # Force indented JSON/SARIF with full payloads
+```
+
+When `--format json` writes to a non-TTY stdout (pipes, scripts, AI agents), Prism emits compact single-line JSON automatically unless `--verbose` is passed. SARIF v2.1.0 output always includes valid `results` and `rules` arrays, omits invalid line regions, and stores `suggestion`, `fix`, and `calibration` in `result.properties`.
 
 Write output to a file:
 ```bash
@@ -196,15 +205,18 @@ All review subcommands accept these flags:
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--provider` | LLM provider (`anthropic`, `openai`, `gemini`, `ollama`) | `anthropic` |
+| `--provider` | LLM provider (`anthropic`, `openai`, `gemini`, `wafer`, `openrouter`, `ollama`) | `anthropic` |
 | `--model` | Model name | `claude-sonnet-4-6` |
 | `--compare` | Compare mode: comma-separated `provider:model` pairs | |
 | `--format` | Output format (`text`, `json`, `markdown`, `sarif`) | `text` |
+| `--compact` | Emit compact single-line JSON/SARIF (auto-enabled for JSON on non-TTY stdout) | `false` |
+| `--slim` | Slim `discarded`, `suppressed`, and `delta.resolved` JSON entries to compact summaries | `false` |
+| `--verbose` | Emit indented JSON/SARIF with full finding payloads (overrides `--compact` and `--slim`) | `false` |
 | `--out` | Output file path | stdout |
 | `--fail-on` | Fail threshold (`none`, `low`, `medium`, `high`) | `none` |
 | `--min-severity` | Lowest severity to report (`none`, `low`, `medium`, `high`). The model is told not to write anything below it, which saves output tokens, and anything below it is dropped. Agents usually set it to their `--fail-on` | `none` |
 | `--confirm-blocking` | `provider:model` asked for a second opinion on each finding at or above `--fail-on`. Refuted findings move to `discarded` with the checker's reason, and a failed check keeps its finding. Up to 20 checks a review, verdicts cached; `coverage.confirm` reports them | |
-| `--reasoning-effort` | How hard a reasoning model thinks before it answers (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), sent as Anthropic `output_config.effort`, OpenAI/Ollama `reasoning_effort` or Gemini `thinkingLevel`. A level the model refuses is dropped for that review. Lower effort is faster and uses fewer tokens | model's default |
+| `--reasoning-effort` | How hard a reasoning model thinks before it answers (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), sent as Anthropic `output_config.effort`, OpenAI/Wafer/OpenRouter/Ollama `reasoning_effort`, Gemini 3+ `thinkingLevel`, or Gemini 2.5 `thinkingBudget`. A level the model refuses is dropped for that review. Lower effort is faster and uses fewer tokens | model's default |
 | `--max-findings` | Maximum number of findings. A chunked review asks each chunk for twice its even share (at least 10), not the whole limit | `50` |
 | `--context-lines` | Context lines in diff | `3` |
 | `--max-diff-bytes` | Maximum diff size in bytes | `500000` |
@@ -219,7 +231,7 @@ All review subcommands accept these flags:
 | `--fallback` | `provider:model` to review with when the primary provider fails (auth, retries exhausted, unreachable) | |
 | `--baseline` | Baseline of accepted findings; `none` reports them all | `.prism-baseline.json` at the repo root |
 | `--allow-incomplete` | Exit 0 even when part of the input wasn't reviewed (otherwise exit 5) | `false` |
-| `--no-redact` | Disable secret redaction (prints warning) | `false` |
+| `--no-redact` | Disable inline secret redaction (prints warning; `privacy.redactPaths` still applies) | `false` |
 
 **Commit-specific:**
 
@@ -372,7 +384,7 @@ prism findings stats             # confirm rate by category
 ```
 
 - **Where verdicts go:** each ID is looked up in the repository's last review, and the verdict is appended to `feedback.jsonl` in the cache directory, readable only by you. The log covers every repository, since a model's record in a category holds wherever it reviews.
-- **What findings get:** once there are 5 verdicts, each finding in JSON output carries `calibration: {confirmRate, samples, scope}`.
+- **What findings get:** once there are 5 verdicts, each finding carries `calibration: {confirmRate, samples, scope}` in JSON (also rendered as `Confirmed: XX% (N)` in text output and stored in SARIF `result.properties`).
   - The scope is `model` when its provider, model and category have 5 verdicts, and `category` (every model) otherwise.
   - A finding judged twice counts once, by its latest verdict.
 - **Not the baseline:** `prism baseline add` stops a finding being reported. A verdict only records whether it was right.
@@ -385,7 +397,7 @@ It costs input tokens: on this repository's recent history the diffs grow about 
 
 ## Language Guidance
 
-A generic review prompt misses language-specific bugs and flags idioms that aren't bugs. For each chunk, the system prompt adds guidance for the languages of its files: Go, Python, JavaScript/TypeScript, Rust, Java, C/C++, Shell and SQL.
+A generic review prompt misses language-specific bugs and flags idioms that aren't bugs. The system prompt adds guidance for the languages of the reviewed files: Go, Python, JavaScript/TypeScript, Rust, Java, C/C++, Shell and SQL. In multi-chunk reviews, every chunk shares one invariant system prompt carrying the union of language guidance across all files so provider prompt caches hit across chunks.
 - **What it covers:** the mistakes reviews tend to miss in that language (Go `defer` in loops, Python mutable defaults, unawaited promises, `unwrap` on input). It also has a "do not report" list of the language's common false positives, such as unchecked writes to a `bytes.Buffer` and style a formatter or linter enforces.
 - **Order:** sections come in a fixed order, so the same languages always give the same prompt, and any change to the guidance is a cache miss.
 
@@ -398,7 +410,7 @@ Besides your own `exclude` patterns, prism leaves out content a model has nothin
 - **Minified assets and source maps** (`*.min.js`, `*.min.css`, `*.js.map`), and **test snapshots** (`*.snap`, `__snapshots__/`).
 - **Sections with nothing to review:** deleted files, whose findings couldn't be verified against any new code anyway, plus renames and mode changes without edits, and binary files.
 
-Each file left out is listed in `coverage.excluded` with its reason, and in the text footer (`Excluded 3 files not worth reviewing: go.sum (lockfile), …`). Leaving them out is policy, not a gap, so it doesn't make the review incomplete. To review them anyway, set `autoExclude: false` or pass `--no-auto-exclude`.
+Each file left out is listed in `coverage.excluded` with its reason, and in the text footer (`Excluded 3 files not worth reviewing: go.sum (lockfile), …`). Leaving them out is policy, not a gap, so it doesn't make the review incomplete. To review them anyway, set `autoExclude: false` or pass `--no-auto-exclude`. Files matching `privacy.redactPaths` are also omitted before any LLM call and listed in `coverage.excluded` with reason `redacted` (unaffected by `--no-auto-exclude` or `--no-redact`).
 
 ## Comparing with an Earlier Review
 
@@ -424,6 +436,7 @@ prism github post-comments --pr 42 --report prism.json --ids <id>,<id>
 
 - **Report:** `--report` takes a prism JSON report or a SARIF log prism wrote. `--ids` posts only the given findings, and `--skip-ids` leaves some out. An ID the report doesn't have is an error.
 - **Placement:** a finding is posted inline when its line is in the PR's current diff, and goes in the review's summary otherwise, since GitHub refuses a whole review over one misplaced comment. `prism github` places findings the same way. Suppressed findings are never posted.
+- **Flags:** `--owner`, `--repo`, and `--dry-run` apply to both `prism github` and `prism github post-comments`. `prism github` also accepts the standard review and output flags (`--format`, `--compact`, `--slim`, `--verbose`, `--out`, `--fail-on`, `--no-redact`, etc.).
 - **Dry run:** `--dry-run` prints the review instead of posting it.
 
 ## Rules Packs
@@ -491,7 +504,7 @@ Prism asks every provider for its findings in the provider's structured-output m
 
 Every report includes what the review cost in tokens, by model, under `coverage.tokens`: input (including any read from a prompt cache), output (including hidden reasoning), and the cached and reasoning parts where the provider reports them. Text and markdown add a footer line such as `Tokens: 12,400 in (8,000 cached) / 1,830 out (900 reasoning) — ~$0.06`.
 
-The cost is shown only when every model's cost is known. OpenRouter reports what each call cost, so its cost is the actual charge. If any of a model's calls didn't report one, prism doesn't show the reported part as the whole; it estimates from `prices` instead, or shows the cost as unknown. For other providers it's an estimate from the model's price: cached input is counted at the full input price, so it's an upper bound. Claude models have built-in prices (Anthropic's API rates as of 2026-09-25), and Ollama is free. Set others, or override a built-in price, in US dollars per million tokens:
+The cost is shown only when every model's cost is known. OpenRouter reports what each call cost, so its cost is the actual charge. If any of a model's calls didn't report one, prism doesn't show the reported part as the whole; it estimates from `prices` instead, or shows the cost as unknown. For other providers it's an estimate from the model's price using provider- and model-aware prompt-cache multipliers (Anthropic: 0.1× cached reads and 1.25× cache writes; OpenAI: 0.1× on GPT-5/6, 0.25× on GPT-4.1/o3/o4, 0.5× on older models; Gemini: 0.1× on Gemini 2.5/3, 0.25× on older models). Claude models have built-in prices (Anthropic's API rates as of 2026-09-25), and Ollama is free. Set others, or override a built-in price, in US dollars per million tokens:
 
 ```json
 { "prices": { "openai:gpt-6.1-sol": { "input": 3.0, "output": 12.0 } } }
@@ -501,7 +514,7 @@ Cut-off responses and repair calls count too. A run replayed entirely from cache
 
 ### Cut-off Responses
 
-Every request initially allows up to 32768 output tokens, and on reasoning models hidden reasoning counts toward it too. Prism checks why each response stopped: Anthropic `stop_reason: max_tokens`, OpenAI and Ollama `finish_reason: length`, Gemini `finishReason: MAX_TOKENS`. A cut-off answer is never parsed. Instead the part is split in half, by file or (for one file) by hunk, and each half is reviewed, up to four levels deep. A part that can't be split is asked once more with twice the limit (65536 tokens). If it's still cut off, it's listed under `coverage.skipped` and the review is incomplete (exit 5), rather than reporting a partial list. `coverage.splits` counts the halvings. Wafer requests allow up to 15 minutes for these larger reasoning responses.
+Every request initially allows up to 32768 output tokens, and on reasoning models hidden reasoning counts toward it too. Prism checks why each response stopped: Anthropic `stop_reason: max_tokens`, OpenAI and Ollama `finish_reason: length`, Gemini `finishReason: MAX_TOKENS`. A cut-off answer is never parsed. Instead the part is split in half, by file or (for one file) by hunk, and each half is reviewed, up to four levels deep. A part that can't be split is asked once more with twice the limit (65536 tokens). If it's still cut off, it's listed under `coverage.skipped` and the review is incomplete (exit 5), rather than reporting a partial list. `coverage.splits` counts the halvings. Wafer and OpenRouter requests allow up to 15 minutes for larger reasoning responses (other providers allow 5 minutes).
 
 Some models take fewer output tokens than prism asks for, and refuse the request (400 or 422) rather than answer within their own cap. When the refusal names the output field (`max_tokens`, `max_completion_tokens`, `max_output_tokens` or `maxOutputTokens`) and the model's cap, prism asks again at that cap and keeps using it for the rest of the run. Examples: Anthropic's "max_tokens: 65536 > 64000", OpenAI's "supports at most 32768 completion tokens". Prism reads the cap carefully:
 - It prefers a number right after a cue ("at most", "up to", "limited to", "cap", ">", "<"). A strict bound ("< 8192", or the end of a range like "[1, 8193)") gives one less.
@@ -597,6 +610,8 @@ prism review staged --provider openrouter --model google/gemini-3.8-flash --reas
 - **Request settings:** findings are asked for as structured output (`response_format` with a JSON schema).
   - `--reasoning-effort` is sent as `reasoning_effort`, which OpenRouter passes on to the model.
   - A model that takes neither refuses it, and prism asks again without it.
+  - For `anthropic/*` models, prism attaches `cache_control: {"type": "ephemeral"}` to enable prompt caching across chunks.
+  - Requests allow up to 15 minutes for large reasoning responses.
 - **Cost:** each response reports what the call cost, so the cost in the report is the actual charge, with no `prices` to set. A free model's calls report $0.
 - **Limits:** OpenRouter limits requests per account and per model. Prism's defaults are 60 requests a minute and 8 at once; change them with `rateLimitRpm` and `maxConcurrency`.
 
@@ -617,7 +632,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
   - resource leaks and ignored errors;
   - off-by-ones, unit and overflow mistakes, and async bugs.
 
-  `--list-cases` lists the cases and `--cases` picks some. Each case is committed to a scratch repository and reviewed as `prism review commit HEAD` would review it. The cache, baseline, rules, fallback and severity floor are off, so the model alone is measured. The scratch repositories ignore your git config and inherited `GIT_*` variables.
+  `--list-cases` lists the cases and `--cases` picks some. Each case is committed to a scratch repository and reviewed as `prism review commit HEAD` would review it. The cache, baseline, rules, fallback, severity floor, and personal `include`/`exclude`/`redactPaths` filters are off, so the model alone is measured. The scratch repositories ignore your git config and inherited `GIT_*` variables.
 - **Tiers:** easy cases are small changes with well-known bugs. Hard cases need more:
   - subtle language semantics;
   - connecting two files;
@@ -629,7 +644,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 - **Report:** text by default, or `--format json|markdown` and `--out`. It has a table ranked by F1, which combines bugs caught (recall) with precision, so a model can't top it by flagging everything. Bugs caught, precision, false positives, time and cost each have their own column. Under the table are picks (the best overall, the one that caught the most bugs if that's another model, and the fastest and cheapest within 0.10 F1 of the best), the bugs each model missed, and any failed reviews. Progress goes to stderr.
 - **Cost:** what OpenRouter reports, `prices` or built-in prices, and for Wafer its catalog's prices. A model whose cost isn't known shows "—".
 - **Runs:** models vary from run to run, so `--runs 2` or more gives steadier numbers. With few runs, a difference of one bug is noise.
-- **Limits:** `--parallel` reviews run at once (default 4), within each provider's rate limits. `--timeout` (default 15m) fails a review that takes longer, so one stalled model can't hold up the rest. A model whose API key is refused (an invalid key, or one out of credit or past its spending limit) is stopped once its key is refused in two cases with no review succeeding in between, since a refusal can be for one case's input: its reviews in flight are cancelled (though they may already have been sent, and refused too), the rest are reported as not run, and other models carry on. A key-wide limit costs each model on that provider a couple of refused requests rather than a whole run. Every review is a billed call.
+- **Limits:** `--parallel` reviews run at once (default 4), interleaved round-robin across models within each provider's rate limits. `--timeout` (default 15m) fails a review that takes longer, so one stalled model can't hold up the rest. A model whose API key is refused (an invalid key, or one out of credit or past its spending limit) is stopped once its key is refused in two cases with no review succeeding in between, since a refusal can be for one case's input: its reviews in flight are cancelled (though they may already have been sent, and refused too), the rest are reported as not run, and other models carry on. A key-wide limit costs each model on that provider a couple of refused requests rather than a whole run. Every review is a billed call.
 - **Exit codes:** 0 when every review completed, 5 when some failed, 4 when all did.
 
 ### Results
@@ -669,10 +684,10 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 
 ## Privacy & Security
 
-- **Secret redaction is on by default.** API keys, JWTs, private keys, bearer tokens, database connection strings, and other credentials are detected via regex patterns and replaced with `[REDACTED]` before being sent to any LLM provider.
-- **Path-based redaction**: files matching `privacy.redactPaths` globs (e.g., `.env`, `*secrets*`) have their entire content redacted.
-- **Cache stores only redacted payloads** with SHA-256 hashed keys.
-- Use `--no-redact` to disable redaction (prints a warning to stderr).
+- **Secret redaction is on by default.** API keys, JWTs, PEM/PGP private-key blocks (including commented, wrapped, escaped, and truncated blocks), bearer tokens, database connection strings, Go `:=` secret assignments, and provider tokens (including OpenAI `sk-proj-`/`sk-svcacct-`) are replaced with `[REDACTED]` before being sent to any LLM provider.
+- **Path-based redaction**: files matching `privacy.redactPaths` globs (e.g., `.env`, `*secrets*`) are omitted before anything is sent to a provider (across diff, codebase, verification, and `--confirm-blocking` paths) and recorded in `coverage.excluded` with reason `redacted`.
+- **Cache stores only redacted payloads** with SHA-256 hashed keys, written atomically with `0600` permissions inside a `0700` directory.
+- Use `--no-redact` to disable inline secret redaction (prints a warning to stderr); `privacy.redactPaths` enforcement stays active.
 
 ## Exit Codes
 
