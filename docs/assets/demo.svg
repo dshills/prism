@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 598" width="860" height="598" role="img" aria-label="Prism CLI terminal demo showing a staged code review with high and medium findings, an exact fix replacement, token usage, and exit code 1">
+  <defs>
+    <linearGradient id="spectrum" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#58a6ff"/>
+      <stop offset="35%" stop-color="#bc8cff"/>
+      <stop offset="70%" stop-color="#f78166"/>
+      <stop offset="100%" stop-color="#e3b341"/>
+    </linearGradient>
+    <linearGradient id="termBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f141c"/>
+      <stop offset="100%" stop-color="#0b0f15"/>
+    </linearGradient>
+    <style>
+      .mono {
+        font-family: 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+        font-size: 12.5px;
+      }
+      .title {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+        font-size: 12px;
+        font-weight: 500;
+        fill: #8b949e;
+      }
+      .badge {
+        font-family: 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas, monospace;
+        font-size: 11px;
+        font-weight: 600;
+        fill: #ff7b72;
+      }
+      .prompt { fill: #58a6ff; font-weight: 700; }
+      .cmd { fill: #f0f6fc; font-weight: 600; }
+      .flag { fill: #79c0ff; }
+      .hdr { fill: #e6edf3; font-weight: 600; }
+      .dim { fill: #8b949e; }
+      .txt { fill: #c9d1d9; }
+      .high { fill: #ff7b72; font-weight: 700; }
+      .med { fill: #e3b341; font-weight: 700; }
+      .loc { fill: #79c0ff; font-weight: 600; }
+      .ftitle { fill: #f0f6fc; font-weight: 600; }
+      .newtag { fill: #d2a8ff; font-weight: 600; }
+      .label { fill: #a5d6ff; font-weight: 600; }
+      .del { fill: #ffa198; }
+      .add { fill: #7ee787; }
+      .ok { fill: #7ee787; }
+    </style>
+  </defs>
+
+  <!-- Terminal window frame -->
+  <rect x="1" y="1" width="858" height="596" rx="12" fill="url(#termBg)" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Title bar -->
+  <path d="M 1.75 13 A 11.25 11.25 0 0 1 13 1.75 L 847 1.75 A 11.25 11.25 0 0 1 858.25 13 L 858.25 36 L 1.75 36 Z" fill="#161b22"/>
+  <circle cx="22" cy="19" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="19" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="19" r="5.5" fill="#27c93f"/>
+  <text x="430" y="23" text-anchor="middle" class="title">prism review staged — zsh</text>
+
+  <!-- Subtle Prism spectrum accent rule -->
+  <rect x="2" y="36" width="856" height="1.5" fill="url(#spectrum)" opacity="0.85"/>
+
+  <!-- Highlight strips behind exact replacement lines -->
+  <rect x="44" y="327" width="788" height="36" rx="4" fill="#f85149" fill-opacity="0.11"/>
+  <rect x="44" y="364" width="788" height="19" rx="4" fill="#3fb950" fill-opacity="0.13"/>
+
+  <!-- Command -->
+  <text x="26" y="64" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">prism review staged</tspan> <tspan class="flag">--fail-on high</tspan></text>
+
+  <!-- Summary header -->
+  <text x="26" y="92" class="mono hdr">Prism Code Review — staged mode</text>
+  <text x="26" y="111" class="mono dim">Repository: <tspan class="txt">~/projects/api-server</tspan> (branch: <tspan class="txt">feat/token-refresh</tspan>)</text>
+  <text x="26" y="130" class="mono dim">Reviewed by: <tspan class="txt">anthropic/claude-sonnet-4-6</tspan></text>
+  <text x="26" y="149" class="mono dim">Findings: <tspan class="hdr">2 total</tspan> (<tspan class="high">1 high</tspan>, <tspan class="med">1 medium</tspan>, 0 low)</text>
+
+  <!-- HIGH finding -->
+  <text x="26" y="180" class="mono high">[!!] HIGH</text>
+
+  <text x="42" y="204" class="mono"><tspan class="loc">internal/auth/session.go:42-48</tspan>  <tspan class="ftitle">SQL query concatenates user input</tspan>  <tspan class="newtag">[new]</tspan></text>
+  <text x="42" y="223" class="mono dim">Category: <tspan class="txt">security</tspan> | Confidence: <tspan class="txt">96%</tspan> | Confirmed: <tspan class="ok">92% (13)</tspan> | ID: 8a4f2c19e0b37d11</text>
+  <text x="58" y="242" class="mono txt">tokenID from the request header is interpolated into fmt.Sprintf before</text>
+  <text x="58" y="260" class="mono txt">db.QueryRowContext, allowing SQL injection via crafted session headers.</text>
+
+  <text x="42" y="281" class="mono label">Suggestion:</text>
+  <text x="58" y="299" class="mono txt">Use a parameterized query placeholder ($1) instead of fmt.Sprintf.</text>
+
+  <text x="42" y="320" class="mono label">Fix (exact replacement):</text>
+  <text x="54" y="340" class="mono del">- q := fmt.Sprintf("SELECT user_id FROM sessions WHERE id = '%s'", tokenID)</text>
+  <text x="54" y="358" class="mono del">- row := db.QueryRowContext(ctx, q)</text>
+  <text x="54" y="377" class="mono add">+ row := db.QueryRowContext(ctx, "SELECT user_id FROM sessions WHERE id = $1", tokenID)</text>
+
+  <!-- MEDIUM finding -->
+  <text x="26" y="410" class="mono med">[!] MEDIUM</text>
+
+  <text x="42" y="434" class="mono"><tspan class="loc">internal/auth/refresh.go:19</tspan>  <tspan class="ftitle">Leaked HTTP response body on error path</tspan></text>
+  <text x="42" y="453" class="mono dim">Category: <tspan class="txt">bug</tspan> | Confidence: <tspan class="txt">88%</tspan> | ID: 3c71b04e9d12a6f5</text>
+  <text x="58" y="472" class="mono txt">resp.Body.Close() is skipped when resp.StatusCode != http.StatusOK.</text>
+
+  <!-- Subtle footer separator -->
+  <line x1="26" y1="492" x2="834" y2="492" stroke="#21262d" stroke-width="1"/>
+
+  <!-- Footer -->
+  <text x="26" y="513" class="mono dim">Reviewed <tspan class="txt">4 files (14.2 KB)</tspan> in 1 chunk by anthropic/claude-sonnet-4-6 — 1 LLM call, 3.1s</text>
+  <text x="26" y="532" class="mono dim">Tokens: <tspan class="txt">4,820 in (3,200 cached) / 318 out</tspan> — <tspan class="ok">~$0.01</tspan></text>
+  <text x="26" y="551" class="mono dim">Excluded 1 file not worth reviewing: go.sum (lockfile)</text>
+  <text x="26" y="570" class="mono dim">Completed in 3142ms (git: 28ms, LLM: 3104ms)</text>
+
+  <!-- Deterministic exit code pill -->
+  <rect x="772" y="554" width="62" height="22" rx="6" fill="#f85149" fill-opacity="0.16" stroke="#ff7b72" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="803" y="569" text-anchor="middle" class="badge">exit 1</text>
+</svg>

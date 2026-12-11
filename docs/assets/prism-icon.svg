@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Prism logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#161b22"/>
+      <stop offset="100%" stop-color="#0d1117"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#e6edf3" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#79c0ff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#d2a8ff" stop-opacity="0.20"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#79c0ff"/>
+      <stop offset="50%" stop-color="#d2a8ff"/>
+      <stop offset="100%" stop-color="#ffa657"/>
+    </linearGradient>
+    <linearGradient id="inBeam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#e6edf3" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="innerFan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#d2a8ff" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle container (reads cleanly on light and dark GitHub themes) -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Incoming single diff beam stopping flush at the left prism edge -->
+  <line x1="7" y1="36" x2="23.0" y2="31.0" stroke="url(#inBeam)" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- Refracted multi-model spectrum beams starting flush at the right prism edge -->
+  <line x1="38.6" y1="26.0" x2="56" y2="20" stroke="#58a6ff" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="41.0" y1="31.0" x2="57" y2="31" stroke="#bc8cff" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="43.3" y1="36.0" x2="56" y2="42" stroke="#f78166" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="45.7" y1="41.0" x2="54" y2="49" stroke="#e3b341" stroke-width="2.1" stroke-linecap="round" stroke-opacity="0.95"/>
+
+  <!-- Glass prism triangle -->
+  <polygon points="32,12 15,48 49,48" fill="url(#glass)"/>
+
+  <!-- Subtle internal light dispersion fan -->
+  <polygon points="23.2,31.0 38.4,26.0 45.4,41.0" fill="url(#innerFan)"/>
+
+  <!-- Subtle internal facet highlight -->
+  <line x1="32" y1="14" x2="24" y2="47" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.2"/>
+
+  <!-- Crisp outer prism stroke on top so edge joins are spotless -->
+  <polygon points="32,12 15,48 49,48" fill="none" stroke="url(#edge)" stroke-width="2.2" stroke-linejoin="round"/>
+</svg>
