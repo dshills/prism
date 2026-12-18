@@ -34,19 +34,19 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 
 ## Benchmark Results
 
-`prism eval` runs from 2026-12-03 to 2026-12-09. Every model was reached through OpenRouter at its default reasoning effort and reviewed the full corpus twice: 68 reviews and 80 seeded bugs each (50 easy, 30 hard). Rows are sorted by F1.
+`prism eval` runs from 2026-12-03 to 2026-12-11. Every model was reached through OpenRouter at its default reasoning effort and reviewed the full corpus twice: 68 reviews and 80 seeded bugs each (50 easy, 30 hard). The top 6 practical models (`google/gemini-3.8-flash`, `openai/gpt-6-luna-pro`, `reflection/beam-1.0-501b-a23b`, `anthropic/claude-opus-5.5`, `anthropic/claude-haiku-5.5`, and `openai/gpt-6.1-terra`) were re-run on `v0.10.0` (`--parallel 12`, 15-minute timeout). Rows are sorted by F1.
 
 | Model | F1 | Bugs caught | Precision | Easy | Hard | False positives | Failed reviews | Median time | Cost per review |
 |---|---|---|---|---|---|---|---|---|---|
-| `openai/gpt-6-luna-pro` | 0.84 | 98% | 74% | 50/50 | 28/30 | 3 | 0/68 | 38s | $0.0034 |
-| `google/gemini-3.8-flash` | 0.83 | 98% | 72% | 49/50 | 29/30 | 6 | 0/68 | 38s | $0.0406 |
-| `reflection/beam-1.0-501b-a23b` | 0.81 | 92% | 72% | 50/50 | 24/30 | 4 | 4/68 | 19s | ≥$0.0097 |
-| `anthropic/claude-opus-5.5` | 0.70 | 86% | 59% | 47/50 | 22/30 | 0 | 8/68 | 16s | ≥$0.0374 |
+| `google/gemini-3.8-flash` | 0.85 | 99% | 75% | 50/50 | 29/30 | 5 | 0/68 | 57s | $0.0425 |
+| `openai/gpt-6-luna-pro` | 0.83 | 96% | 73% | 50/50 | 27/30 | 4 | 0/68 | 38s | $0.0034 |
+| `reflection/beam-1.0-501b-a23b` | 0.83 | 95% | 73% | 49/50 | 27/30 | 5 | 0/68 | 31s | $0.0103 |
+| `anthropic/claude-opus-5.5` | 0.75 | 100% | 60% | 50/50 | 30/30 | 1 | 0/68 | 26s | $0.0369 |
 | `anthropic/claude-fable-5.2` | 0.66 | 100% | 50% | 50/50 | 30/30 | 4 | 0/68 | 31s | $0.1975 |
 | `nvidia/nemotron-3.5-super-vl` | 0.66 | 82% | 55% | 44/50 | 22/30 | 4 | 0/68 | 39s | $0.0067 |
 | `google/gemini-4-neon` | 0.63 | 99% | 46% | 50/50 | 29/30 | 0 | 0/68 | 83s | $0.2121 |
-| `openai/gpt-6.1-terra` | 0.62 | 100% | 45% | 50/50 | 30/30 | 12 | 0/68 | 22s | $0.0082 |
-| `anthropic/claude-haiku-5.5` | 0.58 | 88% | 44% | 45/50 | 25/30 | 8 | 0/68 | 12s | $0.0019 |
+| `anthropic/claude-haiku-5.5` | 0.61 | 90% | 46% | 46/50 | 26/30 | 3 | 0/68 | 23s | $0.0016 |
+| `openai/gpt-6.1-terra` | 0.60 | 100% | 43% | 50/50 | 30/30 | 13 | 0/68 | 31s | $0.0085 |
 | `deepseek/deepseek-v4-pro` | 0.58 | 76% | 47% | 44/50 | 17/30 | 6 | 0/68 | 114s | $0.0120 |
 | `nvidia/nemotron-3.5-lightning` | 0.54 | 56% | 51% | 32/50 | 13/30 | 7 | 0/68 | 32s | $0.0041 |
 | `openai/gpt-6.2-sol` | 0.49 | 99% | 32% | 50/50 | 29/30 | 15 | 0/68 | 22s | $0.0180 |
@@ -63,6 +63,18 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 - **Bugs caught, Easy, Hard:** seeded bugs found. A failed review counts its bugs as missed.
 - **Precision:** the share of findings on buggy changes that caught a seeded bug.
 - **False positives:** medium and high findings across the 6 reviews of correct changes.
-- **Failed reviews:** reviews that errored (including rate limits) or timed out (10-minute limit).
+- **Failed reviews:** reviews that errored (including rate limits) or timed out (10-minute limit on pre-`v0.10.0` runs, 15-minute limit on `v0.10.0`).
 - **Median time:** per completed review.
 - **Cost per review:** what OpenRouter reported, divided by all 68 reviews. "≥" marks a model with failed reviews whose cost wasn't reported.
+
+### Single-run evaluations (2026-12-18)
+
+Additional models evaluated on `v0.10.0` through OpenRouter (`--runs 1`, `--parallel 10`, 15-minute timeout): 34 reviews and 40 seeded bugs each (25 easy, 15 hard), with false positives counted across the 3 control reviews. Rows are sorted by F1.
+
+| Model | F1 | Bugs caught | Precision | Easy | Hard | False positives | Failed reviews | Median time | Cost per review |
+|---|---|---|---|---|---|---|---|---|---|
+| `google/gemini-4-hydrogen` | 0.79 | 100% | 66% | 25/25 | 15/15 | 0 | 0/34 | 46s | $0.0594 |
+| `google/gemini-4-carbon` | 0.67 | 83% | 57% | 20/25 | 13/15 | 5 | 0/34 | 151s | $0.2331 |
+| `minimax/minimax-m4` | 0.46 | 98% | 31% | 25/25 | 14/15 | 3 | 1/34 | 168s | ≥$0.0716 |
+| `deepseek/deepseek-v4.1-flash-1214` | 0.45 | 100% | 29% | 25/25 | 15/15 | 4 | 0/34 | 42s | $0.0036 |
+| `stepfun/step-5` | 0.29 | 53% | 20% | 14/25 | 7/15 | 5 | 0/34 | 20s | $0.0065 |
