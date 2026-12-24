@@ -286,12 +286,16 @@ func ParseRemoteURL(remote string) (owner, repo string, err error) {
 	return owner, repo, nil
 }
 
-// redactUserinfo hides the token an https remote can carry.
+// redactUserinfo hides the token a remote can carry. It does not parse the
+// URL, which may be the one that could not be parsed.
 func redactUserinfo(remote string) string {
-	u, err := url.Parse(remote)
-	if err != nil || u.User == nil {
+	at := strings.LastIndex(remote, "@")
+	if at < 0 {
 		return remote
 	}
-	u.User = url.User("xxxxx")
-	return u.String()
+	scheme := ""
+	if s, _, ok := strings.Cut(remote[:at], "://"); ok {
+		scheme = s + "://"
+	}
+	return scheme + "xxxxx" + remote[at:]
 }

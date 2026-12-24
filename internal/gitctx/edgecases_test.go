@@ -227,3 +227,9 @@ func TestFromDiff(t *testing.T) {
 		t.Errorf("mode %q, range %q", got.Mode, got.Range)
 	}
 }
+
+func TestCommitOwn_RefusesOption(t *testing.T) {
+	if _, err := CommitOwn(context.Background(), CommitInfo{SHA: "--output=x", Merge: true}, DiffOptions{}); err == nil {
+		t.Error("an option was accepted as a merge's revision")
+	}
+}

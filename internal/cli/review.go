@@ -161,8 +161,18 @@ func checkOutPath(path string) error {
 	if path == "" {
 		return nil
 	}
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		return fmt.Errorf("--out: %s is a directory", path)
+	if info, err := os.Stat(path); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("--out: %s is a directory", path)
+		}
+		if !info.Mode().IsRegular() {
+			return nil // opening a pipe would wait for its reader
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return fmt.Errorf("--out: %w", err)
+		}
+		return f.Close()
 	}
 	dir := filepath.Dir(path)
 	if info, err := os.Stat(dir); err != nil {
@@ -170,7 +180,13 @@ func checkOutPath(path string) error {
 	} else if !info.IsDir() {
 		return fmt.Errorf("--out: %s is not a directory", dir)
 	}
-	return nil
+	// Only creating a file tells whether one can be created.
+	f, err := os.CreateTemp(dir, ".prism-out-*")
+	if err != nil {
+		return fmt.Errorf("--out: cannot write to %s: %w", dir, err)
+	}
+	_ = f.Close()
+	return os.Remove(f.Name())
 }
 
 // compareModelsFor is the models to compare, from --compare or the config;

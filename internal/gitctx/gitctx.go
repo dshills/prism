@@ -161,6 +161,9 @@ func CommitOwn(ctx context.Context, c CommitInfo, opts DiffOptions) (DiffResult,
 	if !c.Merge {
 		return Commit(ctx, c.SHA, "", opts)
 	}
+	if err := checkRevision(c.SHA); err != nil {
+		return DiffResult{}, err
+	}
 	r, err := collect(ctx, []string{"show", "--no-show-signature", "--format=", "--remerge-diff", c.SHA}, "commit", c.SHA, opts)
 	if err != nil { // git before 2.35 has no --remerge-diff
 		return Commit(ctx, c.SHA, "", opts)

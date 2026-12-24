@@ -106,7 +106,11 @@ func (r *Rules) normalizeOverrides() error {
 		if SeverityRank(Severity(s)) == 0 {
 			return fmt.Errorf("severityOverrides: %s: severity %q is not low, medium or high", cat, sev)
 		}
-		out[strings.ToLower(strings.TrimSpace(cat))] = s
+		key := strings.ToLower(strings.TrimSpace(cat))
+		if prev, ok := out[key]; ok && prev != s {
+			return fmt.Errorf("severityOverrides: %s is given two severities, %s and %s", key, min(prev, s), max(prev, s))
+		}
+		out[key] = s
 	}
 	r.SeverityOverrides = out
 	return nil

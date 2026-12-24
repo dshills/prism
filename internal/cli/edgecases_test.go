@@ -255,3 +255,39 @@ func TestMissingAPIKey_ExitsAuthError(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckOutPath_Writable(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "report.json")
+	if err := os.WriteFile(existing, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{existing, filepath.Join(dir, "new.json"), os.DevNull} {
+		if err := checkOutPath(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if data, _ := os.ReadFile(existing); string(data) != "old" {
+		t.Errorf("the check changed the existing report to %q", data)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("the check left files behind: %v", entries)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can write anywhere")
+	}
+	if err := os.Chmod(existing, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkOutPath(existing); err == nil {
+		t.Error("read-only file accepted")
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o700) }()
+	if err := checkOutPath(filepath.Join(dir, "new.json")); err == nil {
+		t.Error("read-only directory accepted")
+	}
+}

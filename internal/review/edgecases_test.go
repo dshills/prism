@@ -212,3 +212,15 @@ func TestReviewedFiles_LoneRevision(t *testing.T) {
 		t.Errorf("got %q, %v", got, ok)
 	}
 }
+
+// Which of two spellings won depended on map order.
+func TestNormalizeOverrides_ConflictingCategories(t *testing.T) {
+	r := Rules{SeverityOverrides: map[string]string{"Security": "high", "security": "low"}}
+	if err := r.normalizeOverrides(); err == nil {
+		t.Error("two severities for one category accepted")
+	}
+	r = Rules{SeverityOverrides: map[string]string{"Security": "high", "security": "HIGH"}}
+	if err := r.normalizeOverrides(); err != nil || len(r.SeverityOverrides) != 1 {
+		t.Errorf("same severity twice: %v, %v", r.SeverityOverrides, err)
+	}
+}

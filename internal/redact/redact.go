@@ -116,7 +116,12 @@ func extractQuotedStrings(s string) []string {
 }
 
 func isFileBoundary(raw string) bool {
-	return strings.HasPrefix(raw, "diff --") || strings.HasPrefix(raw, "=== FILE: ")
+	for _, p := range []string{"diff --git ", "diff --cc ", "diff --combined ", "=== FILE: "} {
+		if strings.HasPrefix(raw, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func splitDiffPrefix(rawNoCR string) (diffPfx, body string) {

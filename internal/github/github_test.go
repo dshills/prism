@@ -283,3 +283,19 @@ func TestBuildGitHubReview_Payload(t *testing.T) {
 		t.Errorf("comment = %q", body)
 	}
 }
+
+func TestParseRemoteURL_ErrorHidesToken(t *testing.T) {
+	for _, remote := range []string{
+		"https://user:s3cret@github.com",
+		"https://user:s3cret@github.com:port/owner/repo", // not a valid URL
+		"https:user:s3cret@github.com",
+		"s3cret@github.com",
+	} {
+		_, _, err := ParseRemoteURL(remote)
+		if err == nil {
+			t.Errorf("%s: no error", remote)
+		} else if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "github.com") {
+			t.Errorf("%s: error %q", remote, err)
+		}
+	}
+}
