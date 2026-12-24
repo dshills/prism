@@ -342,3 +342,59 @@ func TestCache_OverwriteExisting(t *testing.T) {
 		t.Errorf("Got = %q, want %q", got, "updated")
 	}
 }
+
+// Entries that have expired are removed as new ones are written, not only
+// when they are asked for again.
+func TestCache_PrunesExpired(t *testing.T) {
+	dir := t.TempDir()
+	put := func(key string) {
+		t.Helper()
+		c, err := New(true, dir, 3600) // a new Cache, as each run has
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Put(key, "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age := func(name string, d time.Duration) {
+		t.Helper()
+		at := time.Now().Add(-d)
+		if err := os.Chtimes(filepath.Join(dir, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
+	}
+	oldEntry, fresh := HashKey("old")+".json", HashKey("fresh")+".json"
+	put("old")
+	put("fresh")
+	for _, name := range []string{"mine.json", tempPrefix + "1" + tempSuffix, tempPrefix + "2" + tempSuffix} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(oldEntry, 2*time.Hour)
+	age("mine.json", 2*time.Hour)
+	age(tempPrefix+"1"+tempSuffix, 2*time.Hour)
+
+	put("a") // pruned moments ago, so not again
+	if !exists(oldEntry) {
+		t.Error("pruned twice within the interval")
+	}
+	age(pruneStamp, 2*pruneInterval)
+	put("b")
+	if exists(oldEntry) || exists(tempPrefix+"1"+tempSuffix) {
+		t.Error("expired files are still there")
+	}
+	if !exists(fresh) || !exists("mine.json") || !exists(tempPrefix+"2"+tempSuffix) {
+		t.Error("removed a file that is not an expired entry")
+	}
+
+	c, _ := New(true, dir, 3600)
+	if err := c.Clear(); err != nil || exists(tempPrefix+"2"+tempSuffix) || exists(fresh) {
+		t.Errorf("Clear left files behind (%v)", err)
+	}
+}

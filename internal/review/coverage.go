@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -129,12 +130,28 @@ func (c *Coverage) Add(o Coverage, first bool) {
 	if c.Fallback == nil {
 		c.Fallback = o.Fallback
 	}
+	c.Confirm = c.Confirm.plus(o.Confirm)
 	c.TruncatedBytes += o.TruncatedBytes
 	c.Skipped = append(c.Skipped, o.Skipped...)
 	if first {
 		c.CacheHit = o.CacheHit
 	} else {
 		c.CacheHit = c.CacheHit && o.CacheHit
+	}
+}
+
+// plus is the two checks as one; either may be nil. The reviewer is the same:
+// both come from one configuration.
+func (u *ConfirmUse) plus(o *ConfirmUse) *ConfirmUse {
+	if u == nil || o == nil {
+		return cmp.Or(u, o)
+	}
+	return &ConfirmUse{
+		Reviewer:  u.Reviewer,
+		Checked:   u.Checked + o.Checked,
+		Refuted:   u.Refuted + o.Refuted,
+		Failed:    u.Failed + o.Failed,
+		Unchecked: u.Unchecked + o.Unchecked,
 	}
 }
 

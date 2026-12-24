@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,6 +73,11 @@ func runCodebaseWithFileCache(
 		return emptyReport(diff, startTime, cov), nil
 	}
 
+	// Fail on an unreadable baseline before paying for a review.
+	if _, err := LoadBaseline(BaselinePath(cfg.Config, diff.Repo.Root)); err != nil {
+		return nil, err
+	}
+
 	// Step 3: Split into per-file sections.
 	sections := diffutil.SplitSections(redactedDiff)
 
@@ -130,7 +136,7 @@ func runCodebaseWithFileCache(
 				haveResults = true
 			}
 		}
-		skips, err := chunkFailures(ctx, chunks, errs, haveResults)
+		skips, err := chunkFailures(ctx, chunks, errs, haveResults, slices.Contains(run.fallback, true))
 		if err != nil {
 			return nil, fmt.Errorf("chunked review: %w", err)
 		}
@@ -177,16 +183,20 @@ func runCodebaseWithFileCache(
 // (provider, model, prompt fingerprint and section text) so only the changed
 // file is a miss on the next run.
 //
-// If ANY finding in the batch has no primary path the entire batch is left
-// uncached — we cannot attribute unattributable findings to a specific file,
+// If ANY finding in the batch has no primary path, or one that is none of the
+// sections', the entire batch is left uncached — we cannot attribute unattributable findings to a specific file,
 // and silently dropping them would cause them to disappear from subsequent
 // reports (FR-4, plan Design Decisions).
 //
 // All write errors are silently ignored (FR-7).
 func storeFindingsPerFile(reviewCache *cache.Cache, sections []string, findings []Finding, provider, model, prompt string) {
-	// Guard: if any finding lacks a primary path, skip the entire batch.
+	// Guard: if any finding is on none of the sections, skip the entire batch.
+	held := make(map[string]bool, len(sections))
+	for _, section := range sections {
+		held[diffutil.PathFromSection(section)] = true
+	}
 	for _, f := range findings {
-		if len(f.Locations) == 0 || f.Locations[0].Path == "" {
+		if path := findingPath(f); path == "" || !held[path] {
 			return
 		}
 	}

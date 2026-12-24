@@ -476,7 +476,10 @@ const maxSkipFiles = 5
 // (exit 5). It returns an error instead when there is nothing worth keeping:
 // a provider auth error, which fails every chunk alike, a cancelled context,
 // or no result at all (haveResults false: no chunk was cached or succeeded).
-func chunkFailures(ctx context.Context, chunks []Chunk, errs []error, haveResults bool) ([]Skip, error) {
+// With fellBack, a fallback provider answered some chunk: an auth error is
+// then why the primary was left, which every later failure quotes, and the
+// chunks after it did not fail alike.
+func chunkFailures(ctx context.Context, chunks []Chunk, errs []error, haveResults, fellBack bool) ([]Skip, error) {
 	first := firstError(errs)
 	if first == nil {
 		return nil, nil
@@ -485,7 +488,7 @@ func chunkFailures(ctx context.Context, chunks []Chunk, errs []error, haveResult
 		return nil, err
 	}
 	for i, err := range errs {
-		if providers.IsAuthError(err) {
+		if !fellBack && providers.IsAuthError(err) {
 			return nil, fmt.Errorf("chunk %d: %w", i, err)
 		}
 	}
@@ -547,7 +550,7 @@ func DeduplicateFindings(findings []Finding) []Finding {
 
 // SortFindings sorts findings by severity (high first), then path, then line.
 func SortFindings(findings []Finding) {
-	sort.Slice(findings, func(i, j int) bool {
+	sort.SliceStable(findings, func(i, j int) bool {
 		ri := SeverityRank(findings[i].Severity)
 		rj := SeverityRank(findings[j].Severity)
 		if ri != rj {

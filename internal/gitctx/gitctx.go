@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	slashpath "path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"unicode/utf8"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dshills/prism/internal/diffutil"
 	"github.com/dshills/prism/internal/pathglob"
@@ -112,125 +114,174 @@ func GetRepoMeta(ctx context.Context) (RepoMeta, error) {
 	return meta, nil
 }
 
-// Unstaged returns the diff of working tree vs index.
+// Unstaged returns the diff of working tree vs index. A file with merge
+// conflicts is compared with our side (--ours): without it git writes a
+// combined diff ("diff --cc", "@@@"), which is not a unified diff.
 func Unstaged(ctx context.Context, opts DiffOptions) (DiffResult, error) {
-	diff, widened, err := gitDiff(ctx, []string{"diff"}, opts)
-	if err != nil {
-		return DiffResult{}, fmt.Errorf("git diff: %w", err)
-	}
-	r, err := buildResult(ctx, diff, "unstaged", "", opts)
-	r.WidenedFiles = widened
-	return r, err
+	return collect(ctx, []string{"diff", "--ours"}, "unstaged", "", opts)
 }
 
 // Staged returns the diff of index vs HEAD.
 func Staged(ctx context.Context, opts DiffOptions) (DiffResult, error) {
-	diff, widened, err := gitDiff(ctx, []string{"diff", "--cached"}, opts)
-	if err != nil {
-		return DiffResult{}, fmt.Errorf("git diff --cached: %w", err)
-	}
-	r, err := buildResult(ctx, diff, "staged", "", opts)
-	r.WidenedFiles = widened
-	return r, err
+	return collect(ctx, []string{"diff", "--cached"}, "staged", "", opts)
 }
 
 // Commit returns the diff for a specific commit vs its parent.
 func Commit(ctx context.Context, sha string, parent string, opts DiffOptions) (DiffResult, error) {
+	if err := checkRevision(sha); err != nil {
+		return DiffResult{}, err
+	}
 	if parent != "" {
-		diff, widened, err := gitDiff(ctx, []string{"diff", parent, sha}, opts)
-		if err != nil {
-			return DiffResult{}, fmt.Errorf("git diff %s %s: %w", parent, sha, err)
+		if err := checkRevision(parent); err != nil {
+			return DiffResult{}, err
 		}
-		r, err := buildResult(ctx, diff, "commit", sha, opts)
-		r.WidenedFiles = widened
-		return r, err
+		return collect(ctx, []string{"diff", parent, sha}, "commit", sha, opts)
 	}
-	diff, widened, err := gitDiff(ctx, []string{"diff", sha + "~1", sha}, opts)
+	r, err := collect(ctx, []string{"diff", sha + "~1", sha}, "commit", sha, opts)
+	if err == nil {
+		return r, nil
+	}
+	// Might be the initial commit, try show. Every line of a first commit is
+	// added, so the context-lines setting has nothing to change here.
+	args := append(slices.Clone(gitDiffConfigArgs), "show", "--no-show-signature", "--format=")
+	args = append(append(args, gitDiffFlags...), sha+"^{commit}", "--")
+	diff, err := gitOutputCtx(ctx, args...)
 	if err != nil {
-		widened = 0
-		// Might be initial commit, try show. Every line of a first commit is
-		// added, so the context-lines setting has nothing to change here.
-		showArgs := append(append([]string{}, gitDiffConfigArgs...), "show", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--format=", sha, "--")
-		diff, err = gitOutputCtx(ctx, showArgs...)
-		if err != nil {
-			return DiffResult{}, fmt.Errorf("git show %s: %w", sha, err)
-		}
+		return DiffResult{}, fmt.Errorf("git show %s: %w", sha, err)
 	}
-	r, err := buildResult(ctx, diff, "commit", sha, opts)
-	r.WidenedFiles = widened
-	return r, err
+	return buildResult(ctx, diff, "commit", sha, opts)
+}
+
+// CommitOwn returns what a listed commit itself changed: Commit's diff, or for
+// a merge what its author did to resolve it (git show --remerge-diff), which
+// is empty for a merge without conflicts. A merge's diff with its first
+// parent is the whole of the other branch, whose commits a range review
+// either reviews on their own or leaves out because they are the base's.
+func CommitOwn(ctx context.Context, c CommitInfo, opts DiffOptions) (DiffResult, error) {
+	if !c.Merge {
+		return Commit(ctx, c.SHA, "", opts)
+	}
+	r, err := collect(ctx, []string{"show", "--no-show-signature", "--format=", "--remerge-diff", c.SHA}, "commit", c.SHA, opts)
+	if err != nil { // git before 2.35 has no --remerge-diff
+		return Commit(ctx, c.SHA, "", opts)
+	}
+	return r, nil
 }
 
 // Range returns the combined diff for a revision range.
 func Range(ctx context.Context, revRange string, mergeBase bool, opts DiffOptions) (DiffResult, error) {
+	if err := checkRevision(revRange); err != nil {
+		return DiffResult{}, err
+	}
 	diffRange := revRange
 	if mergeBase && strings.Contains(revRange, "..") && !strings.Contains(revRange, "...") {
 		diffRange = strings.Replace(revRange, "..", "...", 1)
 	}
-	diff, widened, err := gitDiff(ctx, []string{"diff", diffRange}, opts)
-	if err != nil {
-		return DiffResult{}, fmt.Errorf("git diff %s: %w", revRange, err)
+	return collect(ctx, []string{"diff", diffRange}, "range", revRange, opts)
+}
+
+// checkRevision refuses a revision git would read as an option: "--output=f"
+// would make git diff write a file.
+func checkRevision(rev string) error {
+	if strings.HasPrefix(rev, "-") {
+		return fmt.Errorf("invalid revision %q", rev)
 	}
-	r, err := buildResult(ctx, diff, "range", revRange, opts)
+	return nil
+}
+
+// collect runs the git command that shows a diff, and builds its result. The
+// repository's metadata is read while the diff is.
+func collect(ctx context.Context, command []string, mode, rangeStr string, opts DiffOptions) (DiffResult, error) {
+	meta := make(chan RepoMeta, 1)
+	go func() {
+		m, _ := GetRepoMeta(ctx) // zero on an error: the diff stands without it
+		meta <- m
+	}()
+	diff, widened, err := gitDiff(ctx, command, opts)
+	m := <-meta
+	if err != nil {
+		return DiffResult{}, fmt.Errorf("git %s: %w", strings.Join(command, " "), err)
+	}
+	r := buildResultFor(ctx, m, diff, mode, rangeStr, opts)
 	r.WidenedFiles = widened
-	return r, err
+	return r, nil
+}
+
+// FromDiff is the result for a diff made elsewhere (a pull request's), with
+// opts' path filters, exclusions and size limit applied as to a local one.
+// There is no repository to read, so a generated file is recognised only
+// when the diff shows its header.
+func FromDiff(diff, mode, rangeStr string, opts DiffOptions) DiffResult {
+	return buildResultFor(context.Background(), RepoMeta{}, diff, mode, rangeStr, opts)
 }
 
 // Snippet wraps raw content as a "diff" for review. If base is provided, computes a real diff.
 func Snippet(content, path, lang, base string) (DiffResult, error) {
-	var diff string
+	result := DiffResult{Files: []string{path}, Mode: "snippet"}
 	if base != "" {
-		tmpDir, err := os.MkdirTemp("", "prism-snippet-*")
+		rel, diff, err := snippetDiff(content, path, base)
 		if err != nil {
-			return DiffResult{}, fmt.Errorf("creating temp dir: %w", err)
+			return DiffResult{}, err
 		}
-		defer func() { _ = os.RemoveAll(tmpDir) }()
+		result.Files, result.Diff = []string{rel}, diff
+		return result, nil
+	}
+	if strings.TrimSpace(content) == "" {
+		return result, nil // nothing to review
+	}
+	body, newline := strings.CutSuffix(content, "\n")
+	lines := strings.Split(body, "\n")
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\n", path, path)
+	fmt.Fprintf(&b, "new file mode 100644\n")
+	fmt.Fprintf(&b, "--- /dev/null\n")
+	fmt.Fprintf(&b, "+++ b/%s\n", path)
+	fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
+	for _, line := range lines {
+		fmt.Fprintf(&b, "+%s\n", line)
+	}
+	if !newline {
+		b.WriteString("\\ No newline at end of file\n")
+	}
+	result.Diff = b.String()
+	return result, nil
+}
 
-		aDir := filepath.Join(tmpDir, "a")
-		bDir := filepath.Join(tmpDir, "b")
-		baseName := filepath.Base(path)
+// snippetDiff is the diff from base to content as versions of the file at
+// path. git compares two trees in a temporary directory, a/ and b/, and runs
+// inside it, so the diff names the file by its own path and is the same on
+// every run (a cached review of it can be found again). rel is path as the
+// diff has it: relative, and inside the tree.
+func snippetDiff(content, path, base string) (rel, diff string, err error) {
+	tmpDir, err := os.MkdirTemp("", "prism-snippet-*")
+	if err != nil {
+		return "", "", fmt.Errorf("creating temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-		if err := os.MkdirAll(aDir, 0o755); err != nil {
-			return DiffResult{}, err
+	rel = strings.TrimPrefix(slashpath.Clean("/"+filepath.ToSlash(path)), "/")
+	if rel == "" {
+		rel = "snippet"
+	}
+	for side, text := range map[string]string{"a": base, "b": content} {
+		name := filepath.Join(tmpDir, side, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			return "", "", err
 		}
-		if err := os.MkdirAll(bDir, 0o755); err != nil {
-			return DiffResult{}, err
+		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+			return "", "", err
 		}
-		if err := os.WriteFile(filepath.Join(aDir, baseName), []byte(base), 0o644); err != nil {
-			return DiffResult{}, err
-		}
-		if err := os.WriteFile(filepath.Join(bDir, baseName), []byte(content), 0o644); err != nil {
-			return DiffResult{}, err
-		}
-
-		// git diff --no-index returns exit code 1 when files differ (expected).
-		// Only treat it as an error if the output is empty AND there's an error.
-		snippetArgs := append(append([]string{}, gitDiffConfigArgs...), "diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--no-index",
-			filepath.Join(aDir, baseName),
-			filepath.Join(bDir, baseName))
-		diff, err = gitOutputCtx(context.Background(), snippetArgs...)
-		if err != nil && diff == "" {
-			return DiffResult{}, fmt.Errorf("git diff --no-index: %w", err)
-		}
-	} else {
-		lines := strings.Split(content, "\n")
-		var b strings.Builder
-		fmt.Fprintf(&b, "diff --git a/%s b/%s\n", path, path)
-		fmt.Fprintf(&b, "new file mode 100644\n")
-		fmt.Fprintf(&b, "--- /dev/null\n")
-		fmt.Fprintf(&b, "+++ b/%s\n", path)
-		fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
-		for _, line := range lines {
-			fmt.Fprintf(&b, "+%s\n", line)
-		}
-		diff = b.String()
 	}
 
-	return DiffResult{
-		Diff:  diff,
-		Files: []string{path},
-		Mode:  "snippet",
-	}, nil
+	// git diff --no-index returns exit code 1 when files differ (expected).
+	// Only treat it as an error if the output is empty AND there's an error.
+	args := append(slices.Clone(gitDiffConfigArgs), "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+		"--no-prefix", "--no-index", "a/"+rel, "b/"+rel)
+	diff, err = gitOutputCtx(WithRepo(context.Background(), tmpDir, nil), args...)
+	if err != nil && diff == "" {
+		return "", "", fmt.Errorf("git diff --no-index: %w", err)
+	}
+	return rel, diff, nil
 }
 
 // buildDiffArgs are the arguments every diff mode passes git. The include
@@ -250,7 +301,10 @@ func buildResult(ctx context.Context, diff, mode, rangeStr string, opts DiffOpti
 	if err != nil {
 		meta = RepoMeta{}
 	}
+	return buildResultFor(ctx, meta, diff, mode, rangeStr, opts), nil
+}
 
+func buildResultFor(ctx context.Context, meta RepoMeta, diff, mode, rangeStr string, opts DiffOptions) DiffResult {
 	// Filter before truncating, so left-out files don't use the byte budget.
 	diff = selectPaths(diff, opts)
 	files := extractFiles(diff)
@@ -280,7 +334,7 @@ func buildResult(ctx context.Context, diff, mode, rangeStr string, opts DiffOpti
 		Repo:           meta,
 		TruncatedBytes: truncated,
 		Excluded:       excluded,
-	}, nil
+	}
 }
 
 // withoutExcluded is files less the excluded ones.
@@ -359,15 +413,17 @@ const maxFileBytes = 1 << 20 // 1MB
 // include/exclude filters. Uses `git ls-files -z` for the file list and
 // scans the first 512 bytes for null bytes to skip binary files.
 func WalkFiles(opts DiffOptions) ([]string, error) {
-	return walkTrackedFiles(context.Background(), opts, true)
+	return walkTrackedFiles(context.Background(), "", opts, true)
 }
 
-func walkTrackedFiles(ctx context.Context, opts DiffOptions, filterBinary bool) ([]string, error) {
-	out, err := gitOutputCtx(ctx, "-c", "core.quotepath=false", "ls-files", "-z")
+// walkTrackedFiles lists the tracked files at or below the directory git runs
+// in, by their paths from the repository's root, which is dir. (The files are
+// only read, to filter out binary ones, when filterBinary is set.)
+func walkTrackedFiles(ctx context.Context, dir string, opts DiffOptions, filterBinary bool) ([]string, error) {
+	out, err := gitOutputCtx(ctx, "-c", "core.quotepath=false", "ls-files", "--full-name", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
-	dir := repoDir(ctx)
 
 	var files []string
 	for _, line := range strings.Split(out, "\x00") {
@@ -384,7 +440,7 @@ func walkTrackedFiles(ctx context.Context, opts DiffOptions, filterBinary bool) 
 	}
 
 	sort.Strings(files)
-	return files, nil
+	return slices.Compact(files), nil // a file with merge conflicts is listed once per side
 }
 
 func resolveRepoPath(dir, rel string) string {
@@ -415,19 +471,17 @@ func isBinary(path string) bool {
 
 // readSourceFile opens path once, rejects empty, binary, or oversized
 // (> maxFileBytes) files before loading the remainder into memory, and caps
-// the read with io.LimitReader.
+// the read with io.LimitReader. A symlink is not followed: what git tracks is
+// its target's path, and the target can be any file on the machine.
 func readSourceFile(path string) ([]byte, bool) {
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxFileBytes {
+		return nil, false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false
 	}
 	defer func() { _ = f.Close() }()
-
-	if info, err := f.Stat(); err == nil {
-		if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxFileBytes {
-			return nil, false
-		}
-	}
 
 	var head [512]byte
 	n, err := f.Read(head[:])
@@ -474,11 +528,11 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 	}
 	// Skip the sequential isBinary pre-scan: worker goroutines check the first
 	// 512 bytes of each file in parallel after reading it once.
-	files, err := walkTrackedFiles(ctx, opts, false)
+	dir := meta.Root
+	files, err := walkTrackedFiles(ctx, dir, opts, false)
 	if err != nil {
 		return DiffResult{}, err
 	}
-	dir := repoDir(ctx)
 	var excluded []Excluded
 	if !opts.NoAutoExclude {
 		kept := files[:0:0]
@@ -497,8 +551,8 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 	defer cancel()
 
 	type fileResult struct {
-		section   string
-		generated bool
+		section string
+		exclude string // why the file is left out and reported, if it is
 	}
 
 	sem := make(chan struct{}, codebaseWorkers)
@@ -534,9 +588,14 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 					chans[i] <- fileResult{}
 					return
 				}
-				data, ok := readSourceFile(resolveRepoPath(dir, path))
+				name := resolveRepoPath(dir, path)
+				data, ok := readSourceFile(name)
 				if !ok {
-					chans[i] <- fileResult{}
+					var r fileResult
+					if info, err := os.Lstat(name); err == nil && info.Mode().IsRegular() && info.Size() > maxFileBytes {
+						r.exclude = ReasonTooLarge
+					}
+					chans[i] <- r
 					return
 				}
 				// Check generated header directly on raw prefix bytes before
@@ -544,7 +603,7 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 				if !opts.NoAutoExclude {
 					headLen := min(len(data), 4096)
 					if isGenerated(string(data[:headLen])) {
-						chans[i] <- fileResult{generated: true}
+						chans[i] <- fileResult{exclude: ReasonGenerated}
 						return
 					}
 				}
@@ -561,8 +620,8 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 	truncatedBytes := 0
 	for i, path := range files {
 		r := <-chans[i]
-		if r.generated {
-			excluded = append(excluded, Excluded{Path: path, Reason: ReasonGenerated})
+		if r.exclude != "" {
+			excluded = append(excluded, Excluded{Path: path, Reason: r.exclude})
 			continue
 		}
 		if r.section == "" {
@@ -572,7 +631,7 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 			cancel() // abort remaining goroutines immediately
 			truncatedBytes += len(r.section)
 			for j := i + 1; j < len(files); j++ {
-				if info, err := os.Stat(resolveRepoPath(dir, files[j])); err == nil && info.Size() > 0 && info.Size() <= maxFileBytes {
+				if info, err := os.Lstat(resolveRepoPath(dir, files[j])); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= maxFileBytes {
 					truncatedBytes += int(info.Size())
 				}
 			}
@@ -598,6 +657,8 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 type CommitInfo struct {
 	SHA     string
 	Subject string
+	// Merge is set for a commit with more than one parent.
+	Merge bool
 }
 
 // ListCommits returns commits in a revision range, oldest first.
@@ -613,14 +674,17 @@ func ListCommits(revRange string, mergeBase bool) ([]CommitInfo, error) {
 // ctx cancellation and WithRepo settings.
 func ListCommitsCtx(ctx context.Context, revRange string, mergeBase bool) ([]CommitInfo, error) {
 	_ = mergeBase // rev-list A..B already excludes commits reachable from A (the merge-base).
-	args := []string{"rev-list", "--reverse", "--format=%s"}
+	if err := checkRevision(revRange); err != nil {
+		return nil, err
+	}
+	args := []string{"rev-list", "--reverse", "--format=%P%x00%s"}
 	if strings.Contains(revRange, "...") {
 		args = append(args, "--right-only")
 	}
-	args = append(args, revRange)
+	args = append(args, revRange, "--")
 
-	// Use --format to get SHA and subject in a single git call.
-	// Output format: "commit <sha>\n<subject>\n" per commit.
+	// Use --format to get SHA, parents and subject in a single git call.
+	// Output format: "commit <sha>\n<parents>\x00<subject>\n" per commit.
 	out, err := gitOutputCtx(ctx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("git rev-list %s: %w", revRange, err)
@@ -639,14 +703,15 @@ func ListCommitsCtx(ctx context.Context, revRange string, mergeBase bool) ([]Com
 			continue
 		}
 		sha := strings.TrimPrefix(line, "commit ")
-		var subject string
+		var parents, subject string
 		if i+1 < len(lines) {
-			subject = strings.TrimSpace(lines[i+1])
+			parents, subject, _ = strings.Cut(lines[i+1], "\x00")
 			i++ // skip the subject line
 		}
 		commits = append(commits, CommitInfo{
 			SHA:     sha,
-			Subject: subject,
+			Subject: strings.TrimSpace(subject),
+			Merge:   strings.Contains(parents, " "),
 		})
 	}
 	return commits, nil
@@ -673,11 +738,6 @@ func WithRepo(ctx context.Context, dir string, env []string) context.Context {
 func Env(ctx context.Context) []string {
 	s, _ := ctx.Value(repoKey{}).(repoSettings)
 	return s.env
-}
-
-func repoDir(ctx context.Context) string {
-	s, _ := ctx.Value(repoKey{}).(repoSettings)
-	return s.dir
 }
 
 // applyRepo gives cmd the directory and environment WithRepo set on ctx; a

@@ -129,7 +129,7 @@ func brief(s string) string {
 	if len(s) <= maxReason {
 		return s
 	}
-	return s[:maxReason] + "…"
+	return cutBytes(s, maxReason) + "…"
 }
 
 // shouldFallBack reports whether err from the primary is one another

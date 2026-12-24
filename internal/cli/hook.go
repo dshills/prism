@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/dshills/prism/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -30,6 +32,11 @@ var hookInstallCmd = &cobra.Command{
 	Use:   "install",
 	Short: "Install prism as a git pre-commit hook",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// The hook lets a commit through when prism fails, so a bad setting in
+		// it would turn the gate off for good.
+		if err := cmp.Or(config.CheckFormat(hookFormat), config.CheckFailOn(hookFailOn)); err != nil {
+			return err
+		}
 		hookPath, err := getHookPath()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -60,7 +67,7 @@ var hookInstallCmd = &cobra.Command{
 			return nil
 		}
 
-		if err := os.WriteFile(hookPath, []byte(content), 0o755); err != nil {
+		if err := writeHook(hookPath, content); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing hook file: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
@@ -107,7 +114,7 @@ var hookUninstallCmd = &cobra.Command{
 			return nil
 		}
 
-		if err := os.WriteFile(hookPath, []byte(content), 0o755); err != nil {
+		if err := writeHook(hookPath, content); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing hook file: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
@@ -119,19 +126,35 @@ var hookUninstallCmd = &cobra.Command{
 }
 
 func getHookPath() (string, error) {
-	out, err := exec.Command("git", "rev-parse", "--git-dir").Output()
+	// --git-path is where git itself looks for the hook: core.hooksPath when
+	// it is set, and the main repository's hooks from a linked worktree.
+	out, err := exec.Command("git", "rev-parse", "--git-path", "hooks/pre-commit").Output()
 	if err != nil {
-		return "", fmt.Errorf("not a git repository (git rev-parse --git-dir failed)")
+		return "", fmt.Errorf("not a git repository (git rev-parse --git-path failed)")
 	}
-	gitDir := strings.TrimSpace(string(out))
-	return filepath.Join(gitDir, "hooks", "pre-commit"), nil
+	return filepath.FromSlash(strings.TrimSpace(string(out))), nil
+}
+
+// writeHook writes a hook git can run: an existing file keeps its mode when
+// it is written over, and git ignores a hook that is not executable.
+func writeHook(path, content string) error {
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return os.Chmod(path, info.Mode().Perm()|0o111)
 }
 
 func generateHookScript(failOn, format string, maxFindings int) string {
 	var b strings.Builder
 	b.WriteString(hookMarkerStart + "\n")
-	fmt.Fprintf(&b, "prism review staged --fail-on %s --format %s --max-findings %d\n", failOn, format, maxFindings)
-	b.WriteString("PRISM_EXIT=$?\n")
+	// "||" keeps a hook that runs under "set -e" from ending here, before
+	// the exit code is looked at.
+	b.WriteString("PRISM_EXIT=0\n")
+	fmt.Fprintf(&b, "prism review staged --fail-on %s --format %s --max-findings %d || PRISM_EXIT=$?\n", failOn, format, maxFindings)
 	b.WriteString("if [ $PRISM_EXIT -eq 1 ]; then\n")
 	b.WriteString("  echo \"prism: findings above threshold, commit blocked\"\n")
 	b.WriteString("  exit 1\n")

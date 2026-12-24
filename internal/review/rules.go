@@ -73,7 +73,14 @@ func LoadRules(path string) (*Rules, error) {
 	if len(rules.Paths) > 0 {
 		return nil, errors.New("rules file: paths belongs on a rule set in sets, not at the top level")
 	}
-	for i, set := range rules.Sets {
+	if err := rules.normalizeOverrides(); err != nil {
+		return nil, fmt.Errorf("rules file: %w", err)
+	}
+	for i := range rules.Sets {
+		set := &rules.Sets[i]
+		if err := set.normalizeOverrides(); err != nil {
+			return nil, fmt.Errorf("rules file: set %d: %w", i, err)
+		}
 		if len(set.Sets) > 0 {
 			return nil, fmt.Errorf("rules file: set %d has sets of its own; rule sets do not nest", i)
 		}
@@ -84,6 +91,25 @@ func LoadRules(path string) (*Rules, error) {
 		}
 	}
 	return &rules, nil
+}
+
+// normalizeOverrides lowercases the severity overrides' categories and
+// severities, as findings have them, and refuses a severity that is none: it
+// would rank below low, so its findings would neither block nor be shown.
+func (r *Rules) normalizeOverrides() error {
+	if len(r.SeverityOverrides) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(r.SeverityOverrides))
+	for cat, sev := range r.SeverityOverrides {
+		s := strings.ToLower(strings.TrimSpace(sev))
+		if SeverityRank(Severity(s)) == 0 {
+			return fmt.Errorf("severityOverrides: %s: severity %q is not low, medium or high", cat, sev)
+		}
+		out[strings.ToLower(strings.TrimSpace(cat))] = s
+	}
+	r.SeverityOverrides = out
+	return nil
 }
 
 // BuildRulesPromptSection returns additional prompt instructions derived from

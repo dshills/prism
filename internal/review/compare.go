@@ -145,6 +145,14 @@ func compareCoverage(diff gitctx.DiffResult, reviewers []Reviewer, results []com
 	c := NewCoverage(reviewers, len(diff.Files), diff.ReviewedBytes(), diff.TruncatedBytes)
 	c.Excluded = diff.Excluded
 	c.WidenedFiles = diff.WidenedFiles
+	for _, r := range results {
+		// Every model was sent the same input, which redactPaths can make
+		// smaller than the diff.
+		if len(r.cov.Reviewer) > 0 {
+			c.Files, c.Bytes, c.Excluded = r.cov.Files, r.cov.Bytes, r.cov.Excluded
+			break
+		}
+	}
 	allHit := len(results) > 0
 	for _, r := range results {
 		m := r.cov
@@ -232,22 +240,28 @@ func mergeResults(results []compareModelResult, totalLLMMs int64) *CompareResult
 	}
 
 	// Classify findings. Use a dedup key based on path+startLine+category to
-	// prevent near-duplicate consensus entries from different models.
+	// prevent near-duplicate consensus entries from different models. The most
+	// severe of them is kept: a milder one must not hide a blocking finding.
 	type dedupKey struct {
 		path      string
 		startLine int
 		category  Category
 	}
-	consensusSeen := make(map[dedupKey]bool)
+	type position struct{ consensus, all int }
+	consensusSeen := make(map[dedupKey]position)
 	for i, r := range results {
 		for fi, f := range r.findings {
 			key := matchKey{i, fi}
 			if matchCounts[key] > 0 {
 				dk := dedupKey{findingPath(f), findingStartLine(f), f.Category}
-				if !consensusSeen[dk] {
-					consensusSeen[dk] = true
+				at, seen := consensusSeen[dk]
+				switch {
+				case !seen:
+					consensusSeen[dk] = position{len(cr.Consensus), len(cr.All)}
 					cr.Consensus = append(cr.Consensus, f)
 					cr.All = append(cr.All, f)
+				case SeverityRank(f.Severity) > SeverityRank(cr.All[at.all].Severity):
+					cr.Consensus[at.consensus], cr.All[at.all] = f, f
 				}
 			} else {
 				cr.Unique[r.label] = append(cr.Unique[r.label], f)
@@ -289,10 +303,28 @@ func fuzzyMatch(a, b Finding) bool {
 	return false
 }
 
+// stopWords say nothing about what a title is about.
+var stopWords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true, "be": true, "by": true, "can": true,
+	"could": true, "does": true, "for": true, "from": true, "if": true, "in": true, "is": true, "it": true,
+	"may": true, "no": true, "not": true, "of": true, "on": true, "or": true, "should": true, "that": true,
+	"the": true, "this": true, "to": true, "when": true, "will": true, "with": true, "without": true,
+}
+
+func meaningfulWords(title string) []string {
+	var out []string
+	for _, w := range strings.Fields(strings.ToLower(title)) {
+		if w = strings.Trim(w, "`'\".,:;()"); w != "" && !stopWords[w] {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // anyTitleWordOverlap returns true if titles share at least one meaningful word.
 func anyTitleWordOverlap(a, b string) bool {
-	wordsA := strings.Fields(strings.ToLower(a))
-	wordsB := strings.Fields(strings.ToLower(b))
+	wordsA := meaningfulWords(a)
+	wordsB := meaningfulWords(b)
 	if len(wordsA) == 0 || len(wordsB) == 0 {
 		return false
 	}
@@ -312,7 +344,7 @@ func linesOverlap(a, b Finding) bool {
 	la := findingLines(a)
 	lb := findingLines(b)
 	// Overlap if one range contains the start of the other
-	return la.Start <= lb.End && lb.Start <= la.End
+	return la.Start <= max(lb.End, lb.Start) && lb.Start <= max(la.End, la.Start)
 }
 
 func findingLines(f Finding) LineRange {

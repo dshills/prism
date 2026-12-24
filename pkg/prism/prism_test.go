@@ -120,6 +120,8 @@ func TestProviderForModel(t *testing.T) {
 		{"gpt-5.2", "openai"},
 		{"gpt-4.1-mini", "openai"},
 		{"o3-mini", "openai"},
+		{"o1", "openai"},
+		{"chatgpt-4o-latest", "openai"},
 		// gemini
 		{"gemini-pro", "gemini"},
 		{"gemini-2.5-flash", "gemini"},

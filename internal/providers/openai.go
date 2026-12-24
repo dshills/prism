@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -120,7 +121,18 @@ func (o *OpenAI) review(ctx context.Context, req ReviewRequest, structured, with
 			*resp = ReviewResponse{Provider: o.Name(), Model: o.model, Usage: result.Usage.usage()}
 			cost.answered(resp.Usage)
 			if len(result.Choices) == 0 {
+				if result.Error != nil {
+					return result.Error.err()
+				}
 				return &brokenResponse{msg: "no choices in response"}
+			}
+			if result.Choices[0].FinishReason == "error" {
+				// The model behind a router failed partway through its answer.
+				msg := "the model failed while answering"
+				if e := result.Choices[0].Error; e != nil {
+					msg += ": " + e.Message
+				}
+				return &brokenResponse{msg: msg}
 			}
 			if result.Choices[0].FinishReason == "length" {
 				return &truncatedError{maxTokens: maxTokens}
@@ -268,12 +280,39 @@ type openaiMessage struct {
 type openaiResponse struct {
 	Choices []openaiChoice `json:"choices"`
 	Usage   openaiUsage    `json:"usage"`
+	// Error is set when a router (OpenRouter) answered 200 before the model
+	// behind it failed.
+	Error *openaiError `json:"error"`
+}
+
+type openaiError struct {
+	Message string `json:"message"`
+	// Code is an HTTP status from OpenRouter; other servers send a string.
+	Code json.RawMessage `json:"code"`
+}
+
+// err is the error the same failure has as an HTTP status.
+func (e *openaiError) err() error {
+	status, _ := strconv.Atoi(strings.Trim(string(e.Code), `"`))
+	switch {
+	case status == http.StatusTooManyRequests:
+		return newRateLimitError(nil, e.Message)
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return &authError{message: e.Message}
+	case status >= 500 || status == http.StatusRequestTimeout:
+		return newServerError(status, nil, e.Message)
+	case status >= 400:
+		return &requestError{status: status, body: e.Message}
+	default:
+		return &brokenResponse{msg: "error in response: " + e.Message}
+	}
 }
 
 type openaiChoice struct {
 	Message openaiMessage `json:"message"`
 	// FinishReason is "length" when the output limit cut the response off.
-	FinishReason string `json:"finish_reason"`
+	FinishReason string       `json:"finish_reason"`
+	Error        *openaiError `json:"error"`
 }
 
 type openaiUsage struct {

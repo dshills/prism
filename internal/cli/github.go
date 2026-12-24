@@ -11,7 +11,6 @@ import (
 	"github.com/dshills/prism/internal/github"
 	"github.com/dshills/prism/internal/output"
 	"github.com/dshills/prism/internal/providers"
-	"github.com/dshills/prism/internal/review"
 	"github.com/spf13/cobra"
 )
 
@@ -34,7 +33,7 @@ var githubCmd = &cobra.Command{
 			return nil
 		}
 
-		cfg, err := config.Load(buildOverrides())
+		cfg, err := loadReviewConfig()
 		if err != nil {
 			return err
 		}
@@ -73,20 +72,8 @@ var githubCmd = &cobra.Command{
 			return nil
 		}
 
-		// Fetch PR files
-		files, err := ghClient.GetPRFiles(ctx, owner, repo, prNumber)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not fetch file list: %v\n", err)
-			files = nil
-		}
-
-		// Build DiffResult for the review engine
-		diffResult := gitctx.DiffResult{
-			Diff:  diff,
-			Files: files,
-			Mode:  "github-pr",
-			Range: fmt.Sprintf("#%d", prNumber),
-		}
+		// The same path filters, exclusions and size limit as a local diff.
+		diffResult := gitctx.FromDiff(diff, "github-pr", fmt.Sprintf("#%d", prNumber), buildDiffOpts(cfg))
 
 		if flagNoRedact {
 			cfg.Privacy.RedactSecrets = config.Bool(false)
@@ -94,9 +81,9 @@ var githubCmd = &cobra.Command{
 		}
 
 		// Run review
-		report, err := review.Run(ctx, diffResult, cfg)
+		report, err := reviewDiff(ctx, diffResult, cfg)
 		if err != nil {
-			if providers.IsAuthError(err) {
+			if providers.IsConfigError(err) {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				exitCode = ExitAuthError
 				return nil
@@ -109,7 +96,7 @@ var githubCmd = &cobra.Command{
 		// Compare with an earlier review (--since), so --only-new posts only
 		// what is new.
 		full := report
-		report, err = withDelta(ctx, report, cfg, files)
+		report, err = withDelta(ctx, report, cfg, diffResult.Files)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
@@ -126,6 +113,8 @@ var githubCmd = &cobra.Command{
 		// Post review to GitHub (unless dry-run)
 		if flagGHDryRun {
 			fmt.Fprintf(os.Stderr, "Dry run: %d findings found, not posting to GitHub.\n", len(report.Findings))
+		} else if diffResult.Diff == "" {
+			fmt.Fprintln(os.Stderr, "Every file is excluded from review, not posting to GitHub.")
 		} else {
 			// Inline only on lines the diff shows: GitHub refuses a whole
 			// review over one comment elsewhere.

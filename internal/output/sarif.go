@@ -1,10 +1,12 @@
 package output
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 
 	"github.com/dshills/prism/internal/review"
 )
@@ -238,7 +240,7 @@ func buildSARIF(report *review.Report) sarifLog {
 		result := sarifResult{
 			RuleID:  ruleID,
 			Level:   severityToLevel(f.Severity),
-			Message: sarifMessage{Text: f.Message},
+			Message: sarifMessage{Text: cmp.Or(f.Message, f.Title)}, // must not be empty
 		}
 		if f.ID != "" {
 			result.PartialFingerprints = map[string]string{sarifFingerprintKey: f.ID}
@@ -253,7 +255,7 @@ func buildSARIF(report *review.Report) sarifLog {
 		for _, loc := range f.Locations {
 			result.Locations = append(result.Locations, sarifLocation{
 				PhysicalLocation: sarifPhysicalLocation{
-					ArtifactLocation: sarifArtifactLocation{URI: loc.Path},
+					ArtifactLocation: sarifArtifactLocation{URI: (&url.URL{Path: loc.Path}).EscapedPath()},
 					Region:           sarifRegionFor(loc.Lines),
 				},
 			})

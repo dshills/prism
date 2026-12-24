@@ -12,7 +12,7 @@ func DefaultRPM(name string) int {
 		return 60
 	case "gemini":
 		return 60
-	case "ollama":
+	case "ollama", "lmstudio":
 		return 0
 	default:
 		return 60
@@ -24,7 +24,7 @@ func DefaultRPM(name string) int {
 // they are not subject to network rate limits.
 func DefaultMaxConcurrency(name string) int {
 	switch strings.ToLower(name) {
-	case "ollama":
+	case "ollama", "lmstudio":
 		return 16
 	default:
 		return 8

@@ -104,7 +104,9 @@ func (a *Anthropic) review(ctx context.Context, req ReviewRequest, structured, w
 			// Recorded before any check, so a cut-off answer reports its tokens.
 			*resp = ReviewResponse{Provider: a.Name(), Model: a.model, Usage: result.Usage.usage()}
 			cost.answered(resp.Usage)
-			if result.StopReason == "max_tokens" {
+			// The second is a cut-off too: the prompt left less of the context
+			// window than max_tokens.
+			if result.StopReason == "max_tokens" || result.StopReason == "model_context_window_exceeded" {
 				return &truncatedError{maxTokens: maxTokens}
 			}
 			var content string

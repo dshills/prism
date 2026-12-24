@@ -85,7 +85,7 @@ prism review staged --rules rules.json
 ```
 
 - **focus**: categories the reviewer should prioritize
-- **severityOverrides**: override default severity for specific categories
+- **severityOverrides**: override default severity (`low`, `medium` or `high`) for specific categories
 - **required**: checks that must be mentioned in the review
 
 ### Rule Sets for Parts of the Repository
@@ -120,5 +120,6 @@ prism github post-comments --pr 42 --report prism.json --ids <id>,<id>
 
 - **Report:** `--report` takes a prism JSON report or a SARIF log prism wrote. `--ids` posts only the given findings, and `--skip-ids` leaves some out. An ID the report doesn't have is an error.
 - **Placement:** a finding is posted inline when its line is in the PR's current diff, and goes in the review's summary otherwise, since GitHub refuses a whole review over one misplaced comment. `prism github` places findings the same way. Suppressed findings are never posted.
+- **What is reviewed:** the pull request's diff goes through the same `include` and `exclude` filters, automatic exclusions and size limit as a local one. Generated files are recognized only when the diff shows their header.
 - **Flags:** `--owner`, `--repo`, and `--dry-run` apply to both `prism github` and `prism github post-comments`. `prism github` also accepts the standard review and output flags (`--format`, `--compact`, `--slim`, `--verbose`, `--out`, `--fail-on`, `--no-redact`, etc.).
 - **Dry run:** `--dry-run` prints the review instead of posting it.

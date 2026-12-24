@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,6 +25,7 @@ type Cache struct {
 	dir        string
 	ttlSeconds int
 	enabled    bool
+	pruned     sync.Once
 }
 
 // New creates a new Cache. If dir is empty, uses the default cache directory.
@@ -154,6 +157,7 @@ func (c *Cache) Put(key, response string) error {
 	if !c.enabled {
 		return nil
 	}
+	c.pruned.Do(func() { c.prune(time.Now()) })
 	hashed := HashKey(key)
 	entry := Entry{
 		Key:       hashed,
@@ -166,7 +170,7 @@ func (c *Cache) Put(key, response string) error {
 		return fmt.Errorf("marshaling cache entry: %w", err)
 	}
 	dst := filepath.Join(c.dir, hashed+".json")
-	tmp, err := os.CreateTemp(c.dir, ".prism-cache-*.tmp")
+	tmp, err := os.CreateTemp(c.dir, tempPrefix+"*"+tempSuffix)
 	if err != nil {
 		return fmt.Errorf("creating temp cache file: %w", err)
 	}
@@ -195,7 +199,65 @@ func (c *Cache) Put(key, response string) error {
 	return nil
 }
 
-// Clear removes all cache entries.
+const (
+	tempPrefix, tempSuffix = ".prism-cache-", ".tmp"
+	// pruneStamp's modification time is when the cache was last pruned.
+	pruneStamp    = ".pruned"
+	pruneInterval = 24 * time.Hour
+	// A temporary file this old was left by a run that was killed.
+	staleTemp = time.Hour
+)
+
+// prune removes the expired entries, which are otherwise only removed when
+// they are asked for again: the cache of code that has since changed never
+// is. It looks at most once per pruneInterval, and goes by the files' times,
+// an entry being written once and never changed. Failures are ignored, as
+// the cache works as well without.
+func (c *Cache) prune(now time.Time) {
+	if c.ttlSeconds <= 0 {
+		return
+	}
+	stamp := filepath.Join(c.dir, pruneStamp)
+	if info, err := os.Stat(stamp); err == nil && now.Sub(info.ModTime()) < pruneInterval {
+		return
+	}
+	if err := os.WriteFile(stamp, nil, 0o600); err != nil {
+		return
+	}
+	_ = os.Chtimes(stamp, now, now)
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	ttl := time.Duration(c.ttlSeconds) * time.Second
+	for _, e := range entries {
+		maxAge := ttl
+		switch {
+		case isTemp(e.Name()):
+			maxAge = staleTemp
+		case !isEntry(e.Name()):
+			continue
+		}
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(filepath.Join(c.dir, e.Name()))
+		}
+	}
+}
+
+// isEntry reports whether name is an entry's file: a key's hash and ".json".
+func isEntry(name string) bool {
+	hash, ok := strings.CutSuffix(name, ".json")
+	if !ok || len(hash) != sha256.Size*2 {
+		return false
+	}
+	return strings.Trim(hash, "0123456789abcdef") == ""
+}
+
+func isTemp(name string) bool {
+	return strings.HasPrefix(name, tempPrefix) && strings.HasSuffix(name, tempSuffix)
+}
+
+// Clear removes all cache entries, and any temporary files left behind.
 func (c *Cache) Clear() error {
 	if !c.enabled || c.dir == "" {
 		return nil
@@ -209,7 +271,7 @@ func (c *Cache) Clear() error {
 	}
 	var firstErr error
 	for _, e := range entries {
-		if filepath.Ext(e.Name()) == ".json" {
+		if filepath.Ext(e.Name()) == ".json" || isTemp(e.Name()) {
 			if err := os.Remove(filepath.Join(c.dir, e.Name())); err != nil && !os.IsNotExist(err) && firstErr == nil {
 				firstErr = err
 			}

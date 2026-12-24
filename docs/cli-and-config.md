@@ -28,7 +28,7 @@ Back to [README](../README.md).
 | `prism github <pr>` | Review a pull request and post the findings as a PR review (`--dry-run`) |
 | `prism github post-comments` | Post an existing report as a PR review (`--pr`, `--report`, `--ids`, `--skip-ids`) |
 | `prism eval` | Compare models on the built-in corpus of seeded bugs (`--models`, `--efforts`, `--runs`, `--dry-run`, `--list-cases`) |
-| `prism hook install` | Install git pre-commit hook |
+| `prism hook install` | Install git pre-commit hook, where git looks for it (`core.hooksPath` included) |
 | `prism hook uninstall` | Remove git pre-commit hook |
 | `prism version` | Print version |
 
@@ -40,7 +40,7 @@ All review subcommands (and `prism github`) accept these flags:
 |------|-------------|---------|
 | `--provider` | LLM provider (`anthropic`, `openai`, `gemini`, `wafer`, `openrouter`, `ollama`) | `anthropic` |
 | `--model` | Model name | `claude-sonnet-4-6` |
-| `--compare` | Compare mode: comma-separated `provider:model` pairs | |
+| `--compare` | Compare mode: comma-separated `provider:model` pairs, at least two | |
 | `--format` | Output format (`text`, `json`, `markdown`, `sarif`) | `text` |
 | `--compact` | Emit compact single-line JSON/SARIF (auto-enabled for JSON on non-TTY stdout) | `false` |
 | `--slim` | Slim `discarded`, `suppressed`, and `delta.resolved` JSON entries to compact summaries | `false` |
@@ -79,7 +79,7 @@ All review subcommands (and `prism github`) accept these flags:
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--merge-base` | Use merge base for branch comparisons | `true` |
-| `--per-commit` | Review each commit on its own and combine the findings. Up to 4 commits are reviewed at once, sharing one rate limit, so the provider sees no more traffic than one review | `false` |
+| `--per-commit` | Review each commit on its own and combine the findings. Up to 4 commits are reviewed at once, sharing one rate limit, so the provider sees no more traffic than one review. A merge commit is reviewed for how it resolved conflicts, not for the branch it merged | `false` |
 
 **Snippet (`prism review snippet`):**
 
@@ -177,5 +177,5 @@ Example `config.json`:
 | `WAFER_API_URL` | Wafer API base URL (default `https://pass.wafer.ai/v1`) |
 | `OPENROUTER_API_KEY` | OpenRouter provider |
 | `OPENROUTER_API_URL` | OpenRouter API base URL (default `https://openrouter.ai/api/v1`) |
-| `OLLAMA_HOST` | Custom Ollama endpoint (default `http://localhost:11434`) |
+| `OLLAMA_HOST` | Custom Ollama endpoint: a URL, or an address as Ollama itself takes it, such as `127.0.0.1:11434` (default `http://localhost:11434`) |
 | `GITHUB_TOKEN` | GitHub API token for `prism github` |

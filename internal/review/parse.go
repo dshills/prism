@@ -62,12 +62,12 @@ func rawToFindings(raw []rawFinding) []Finding {
 	findings := make([]Finding, 0, len(raw))
 	for _, r := range raw {
 		f := Finding{
-			Severity:   Severity(strings.ToLower(strings.TrimSpace(r.Severity))),
+			Severity:   normalizeSeverity(r.Severity),
 			Category:   Category(strings.ToLower(strings.TrimSpace(r.Category))),
 			Title:      r.Title,
 			Message:    r.Message,
 			Suggestion: r.Suggestion,
-			Confidence: r.Confidence,
+			Confidence: normalizeConfidence(r.Confidence),
 			Tags:       r.Tags,
 			Evidence:   r.Evidence,
 			Fix:        usableFix(r.Fix),
@@ -87,6 +87,30 @@ func rawToFindings(raw []rawFinding) []Finding {
 		findings = append(findings, f)
 	}
 	return findings
+}
+
+// normalizeSeverity is the severity a model meant. Structured output holds it
+// to the three prism has, but a model without it can answer "critical" or
+// "info", which would otherwise rank below low: not gating the run, not
+// counted in the summary, and not shown.
+func normalizeSeverity(s string) Severity {
+	switch s = strings.ToLower(strings.TrimSpace(s)); s {
+	case "high", "critical", "blocker", "severe", "major", "error", "fatal":
+		return SeverityHigh
+	case "low", "info", "informational", "minor", "note", "nit", "trivial", "suggestion":
+		return SeverityLow
+	default: // "medium", "moderate", "warning", or nothing recognisable
+		return SeverityMedium
+	}
+}
+
+// normalizeConfidence is a confidence between 0 and 1; a model may give a
+// percentage.
+func normalizeConfidence(c float64) float64 {
+	if c > 1 {
+		c /= 100
+	}
+	return min(max(c, 0), 1)
 }
 
 // decodeRawFindings reads a response's findings: a JSON array of them, or

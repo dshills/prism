@@ -34,6 +34,7 @@ const (
 	ReasonDeleted   = "deleted"
 	ReasonNoText    = "no text changes (rename, mode change or binary)"
 	ReasonRedacted  = "redacted by path policy"
+	ReasonTooLarge  = "larger than 1 MB"
 )
 
 // lockfiles are dependency lock files, matched by base name.
@@ -456,17 +457,23 @@ func headsFor(ctx context.Context, root, mode, rangeStr string) headReader {
 	case "commit":
 		return revisionHeads(ctx, root, rangeStr)
 	case "range":
-		if strings.Contains(rangeStr, "..") {
-			return revisionHeads(ctx, root, rangeTip(rangeStr))
-		}
-		// "rev^!" and "rev^-" (or "rev^-n") compare rev with a parent;
-		// any other single revision is compared with the working tree.
-		if tip, ok := parentRangeTip(rangeStr); ok {
+		if tip, ok := RangeTip(rangeStr); ok {
 			return revisionHeads(ctx, root, tip)
 		}
 		return workingTreeHeads(root)
 	}
 	return nil
+}
+
+// RangeTip is the revision whose files a range's diff shows: what follows
+// "..." or "..", or rev for "rev^!" and "rev^-[n]", which compare rev with a
+// parent. ok is false for any other single revision, which git compares with
+// the working tree.
+func RangeTip(r string) (rev string, ok bool) {
+	if strings.Contains(r, "..") {
+		return rangeTip(r), true
+	}
+	return parentRangeTip(r)
 }
 
 // parentRangeTip is rev for the parent-range forms "rev^!" and "rev^-[n]".

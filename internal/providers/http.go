@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -111,7 +112,7 @@ func doJSONRequest(
 		if httpResp.StatusCode == http.StatusUnauthorized || httpResp.StatusCode == http.StatusForbidden {
 			return &authError{message: string(respBody)}
 		}
-		if httpResp.StatusCode >= 500 {
+		if httpResp.StatusCode >= 500 || httpResp.StatusCode == http.StatusRequestTimeout {
 			return newServerError(httpResp.StatusCode, httpResp.Header, string(respBody))
 		}
 		if httpResp.StatusCode != http.StatusOK {
@@ -133,5 +134,16 @@ func trimSnippet(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return strings.TrimSpace(s[:maxLen]) + "..."
+	return strings.TrimSpace(cutBytes(s, maxLen)) + "..."
+}
+
+// cutBytes is s cut to at most n bytes, never inside a character.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
