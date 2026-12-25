@@ -266,6 +266,7 @@ Deterministic:
 	•	2: usage error / invalid args
 	•	3: provider auth/config error
 	•	4: runtime error (git error, IO error, etc.)
+	•	5: incomplete review; part of the input was not reviewed (0 with --allow-incomplete)
 
 7) Review Engine Behavior
 

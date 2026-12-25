@@ -30,7 +30,7 @@ prism config set model gpt-5.2
 
 ## Structured Output
 
-Prism asks every provider for its findings in the provider's structured-output mode, constrained to a JSON schema: `response_format` for OpenAI, Wafer and OpenRouter (and OpenAI-compatible servers through the `ollama` provider), `output_config.format` for Anthropic, and `responseSchema` for Gemini. Responses are therefore always valid JSON with valid severities and categories, and the repair call for malformed output is rarely needed. An endpoint that doesn't support it is detected on its first refusal and asked in plain JSON from then on. The live check is `go test -tags integration -run TestStructuredOutputLive ./internal/review`.
+Prism asks every provider for its findings in the provider's structured-output mode, constrained to a JSON schema: `response_format` for OpenAI, Wafer and OpenRouter (and OpenAI-compatible servers through the `ollama` provider), `output_config.format` for Anthropic, and `responseSchema` for Gemini. Responses are then valid JSON with valid severities and categories, and the repair call for malformed output is rarely needed. An endpoint that doesn't support it is detected on its first refusal and asked in plain JSON from then on. Such a model can stray from the schema, so prism reads severities outside `high`, `medium` and `low` as the nearest one (`critical` as `high`, `info` as `low`, anything unrecognized as `medium`), and a confidence given as a percentage as a fraction. The live check is `go test -tags integration -run TestStructuredOutputLive ./internal/review`.
 
 ## Token Usage and Cost
 
@@ -46,7 +46,7 @@ Cut-off responses and repair calls count too. A run replayed entirely from cache
 
 ## Cut-off Responses & Local Repair
 
-Every request initially allows up to 32768 output tokens, and on reasoning models hidden reasoning counts toward it too. Prism checks why each response stopped: Anthropic `stop_reason: max_tokens`, OpenAI and Ollama `finish_reason: length`, Gemini `finishReason: MAX_TOKENS`. A cut-off answer is never parsed. Instead the part is split in half, by file or (for one file) by hunk, and each half is reviewed, up to four levels deep. A part that can't be split is asked once more with twice the limit (65536 tokens). If it's still cut off, it's listed under `coverage.skipped` and the review is incomplete (exit 5), rather than reporting a partial list. `coverage.splits` counts the halvings. Wafer and OpenRouter requests allow up to 15 minutes for larger reasoning responses (other providers allow 5 minutes).
+Every request initially allows up to 32768 output tokens, and on reasoning models hidden reasoning counts toward it too. Prism checks why each response stopped: Anthropic `stop_reason: max_tokens` or `model_context_window_exceeded`, OpenAI and Ollama `finish_reason: length`, Gemini `finishReason: MAX_TOKENS`. A cut-off answer is never parsed. Instead the part is split in half, by file or (for one file) by hunk, and each half is reviewed, up to four levels deep. A part that can't be split is asked once more with twice the limit (65536 tokens). If it's still cut off, it's listed under `coverage.skipped` and the review is incomplete (exit 5), rather than reporting a partial list. `coverage.splits` counts the halvings. Wafer and OpenRouter requests allow up to 15 minutes for larger reasoning responses (other providers allow 5 minutes).
 
 Some models take fewer output tokens than prism asks for, and refuse the request (400 or 422) rather than answer within their own cap. When the refusal names the output field (`max_tokens`, `max_completion_tokens`, `max_output_tokens` or `maxOutputTokens`) and the model's cap, prism asks again at that cap and keeps using it for the rest of the run. Examples: Anthropic's "max_tokens: 65536 > 64000", OpenAI's "supports at most 32768 completion tokens". Prism reads the cap carefully:
 - It prefers a number right after a cue ("at most", "up to", "limited to", "cap", ">", "<"). A strict bound ("< 8192", or the end of a range like "[1, 8193)") gives one less.
@@ -75,7 +75,7 @@ An agent can't fix a provider outage, so with only one provider an expired key o
 Prism switches to it when the primary returns an auth error, runs out of retries, can't be reached, or doesn't have the model. It also switches when the primary can't even be created, for example because its API key isn't set. It doesn't switch for a request the endpoint refused for its content (400, 413, 422), since the fallback would refuse it too, or for a cancelled run.
 
 Each provider retries these itself, with backoff, before any switch:
-- rate limits and server errors (5xx);
+- rate limits, request timeouts (408) and server errors (5xx);
 - dropped connections: a connection the server resets or closes mid-response;
 - broken responses: a success whose body isn't valid JSON, or holds no answer from a model that finished normally. A refusal, or an answer a content filter withheld, isn't retried, since asking again gets the same.
 
@@ -95,6 +95,12 @@ prism review unstaged --provider ollama --model llama3
 ```
 
 Set `OLLAMA_HOST` to use a custom Ollama endpoint (default: `http://localhost:11434`). It can be a URL or an address without a scheme, as Ollama's own setting is (`127.0.0.1:11434`).
+
+LM Studio and other local servers with an OpenAI-compatible API work the same way. Point `OLLAMA_HOST` at the server, and set `PRISM_OLLAMA_API_KEY` if it requires a key:
+
+```bash
+OLLAMA_HOST=http://localhost:1234 prism review unstaged --provider ollama --model <model-id>
+```
 
 ### Wafer
 

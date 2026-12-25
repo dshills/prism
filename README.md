@@ -16,7 +16,7 @@ Prism is **diff-centric** — it sends redacted diff hunks (or tracked source fi
 - **Multi-model compare & eval**: run models side-by-side (`--compare`) or benchmark them on a seeded-bug corpus (`prism eval`)
 - **Accuracy & noise control**: enclosing function context, language-specific guidance, auto-exclusion of lockfiles/generated code, evidence & Go compile verification, and optional `--confirm-blocking` second opinions
 - **Triage & fix loops**: committed `.prism-baseline.json`, inline `prism:ignore` directives, verdict calibration (`prism findings`), and delta tracking (`--since`, `--only-new`)
-- **Privacy by default**: inline secret & PEM/PGP block redaction plus `privacy.redactPaths` omission before any LLM call, with `0600` per-chunk caching
+- **Privacy by default**: inline secret & PEM/PGP block redaction plus `privacy.redactPaths` omission before any LLM call, symlinks never followed in codebase mode, and `0600` per-chunk caching
 - **Fast & resilient**: 24 KB parallel chunking with shared system-prompt caching, automatic cut-off splitting, retries, and fallback provider support
 
 ## Installation
@@ -31,8 +31,10 @@ Or build locally:
 ```bash
 git clone https://github.com/dshills/prism.git
 cd prism
-go build -o prism ./cmd/prism
+go build -o prism ./cmd/prism   # or: make install
 ```
+
+Building needs Go 1.25 or later.
 
 ## Quick Start
 
@@ -78,7 +80,7 @@ Pass `--verbose` to force indented JSON/SARIF with full `discarded`/`suppressed`
 # Fail CI if any high-severity findings exist
 prism review range origin/main..HEAD --format sarif --out prism.sarif --fail-on high
 
-# Install/uninstall git pre-commit hook (.git/hooks/pre-commit)
+# Install/uninstall the git pre-commit hook (respects core.hooksPath)
 prism hook install
 prism hook uninstall
 ```
@@ -96,8 +98,8 @@ prism github post-comments --pr 42 --report prism.json --ids <id>,<id>
 |------|---------|
 | `0` | Success — no findings at or above the `--fail-on` threshold |
 | `1` | Findings exist at or above the `--fail-on` severity |
-| `2` | Usage error or invalid arguments |
-| `3` | Provider authentication or configuration error |
+| `2` | Usage error, invalid arguments or invalid settings |
+| `3` | Provider authentication or configuration error, such as a missing API key |
 | `4` | Runtime error (git failure, IO error, schema validation failure) |
 | `5` | Incomplete review: part of the input wasn't reviewed (`--allow-incomplete` exits `0` instead) |
 
@@ -107,7 +109,7 @@ prism github post-comments --pr 42 --report prism.json --ids <id>,<id>
 |-------|---------------|
 | [CLI Reference & Configuration](docs/cli-and-config.md) | All commands, review & mode-specific flags, `config.json` schema, and environment variables |
 | [Providers, Tokens & Reliability](docs/providers.md) | Supported providers (Anthropic, OpenAI, Gemini, Ollama, Wafer, OpenRouter), structured output, token/cost estimation, cut-off handling, and fallback/retries |
-| [Review Pipeline, Formats & Privacy](docs/review-pipeline.md) | Chunking & prompt caching, codebase mode, compare mode, function context, language guidance, auto-exclusions, output formats, finding schema, and secret/path redaction |
+| [Review Pipeline, Formats & Privacy](docs/review-pipeline.md) | Chunking & prompt caching, codebase mode, compare mode, function context, language guidance, auto-exclusions, finding verification, output formats, finding schema, and secret/path redaction |
 | [Rules, Triage, Deltas & GitHub](docs/rules-and-triage.md) | Baselines, inline `prism:ignore` directives, verdict calibration, `--since`/`--only-new` deltas, path-scoped rules packs, and GitHub PR review posting |
 | [Choosing a Model (`prism eval`)](docs/eval.md) | Benchmarking models on the built-in seeded-bug corpus and published evaluation results |
 | [AI Coding Workflows](WORKFLOWS.md) | Using Prism with Claude Code and other coding agents, fix loops, and CI recipes |

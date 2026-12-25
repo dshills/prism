@@ -6,7 +6,8 @@
 // heuristics for common secret shapes: API keys, JWTs, AWS access key IDs and
 // secret access keys, bearer tokens, database connection strings, Go short
 // variable assignments (:=), and provider-specific tokens (Anthropic, OpenAI
-// including sk-proj-/sk-svcacct-, GitHub, Slack).
+// including sk-proj-/sk-svcacct-, GitHub, Slack). The regex runs only where a
+// secret can start, which keeps redaction fast on large diffs.
 //
 // Path-based redaction is supported via [ShouldRedactPath] and enforced by the
 // review engine so files matching configured privacy.redactPaths globs are

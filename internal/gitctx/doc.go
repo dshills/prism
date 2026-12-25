@@ -10,5 +10,6 @@
 //
 // [GetRepoMeta] retrieves repository metadata in a single git invocation, and
 // [ListCommitsCtx] / [ListCommits] return the ordered commits in a revision
-// range for per-commit review mode.
+// range for per-commit review mode. [CommitOwn] is what one of them changed
+// itself, which for a merge is only how it resolved conflicts.
 package gitctx
