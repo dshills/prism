@@ -6,7 +6,7 @@ Back to [README](../README.md).
 
 Diffs over `chunkBytes` (default 24 KB) are split into chunks of whole files, directories kept together, and reviewed with bounded parallel LLM calls. Every chunk shares one invariant system prompt (carrying the union of language guidance across the review) so providers can cache it across chunks, while each chunk's user prompt lists the other files (counted by directory past 30 files) so the model does not report them as missing.
 
-Per-chunk results are cached in a file-based cache (`$XDG_CACHE_HOME/prism`) keyed by SHA-256 hashes with configurable TTL, so re-reviewing after a small edit sends only the chunks that changed.
+Per-chunk results are cached in a file-based cache (`$XDG_CACHE_HOME/prism`) keyed by SHA-256 hashes with configurable TTL, so re-reviewing after a small edit sends only the chunks that changed. Expired entries are removed about once a day, and `prism cache clear` removes them all.
 
 ## Codebase Mode
 
@@ -51,6 +51,16 @@ Besides your own `exclude` patterns, prism leaves out content a model has nothin
 - **Sections with nothing to review:** deleted files, whose findings couldn't be verified against any new code anyway, plus renames and mode changes without edits, and binary files.
 
 Each file left out is listed in `coverage.excluded` with its reason, and in the text footer (`Excluded 3 files not worth reviewing: go.sum (lockfile), …`). Leaving them out is policy, not a gap, so it doesn't make the review incomplete. To review them anyway, set `autoExclude: false` or pass `--no-auto-exclude`. Files matching `privacy.redactPaths` are also omitted before any LLM call and listed in `coverage.excluded` with reason `redacted` (unaffected by `--no-auto-exclude` or `--no-redact`).
+
+## Finding Verification
+
+Models sometimes quote code that isn't there, or claim that working code doesn't compile. Before reporting findings, prism checks each one:
+
+- **Evidence:** the file a finding names, and the code it quotes, must be in the reviewed input. A finding that fails this is discarded, and one whose line numbers are off is moved to the right lines and tagged `location-corrected`.
+- **Go compile claims:** a finding that says Go code doesn't compile is checked with `go vet`, when the reviewed code is what's in the working tree. It is discarded when vet passes. When vet fails, it is kept and tagged `vet-failed`.
+- **Fixes:** a `fix` that can't be applied as an exact edit is removed, and the finding is kept.
+
+A finding that can't be checked is kept and tagged `unverified`. Every discarded finding is listed with its reason under `discarded` in JSON, and discarded findings don't count toward `--fail-on`. Turn verification off with `verifyFindings: false` or `--no-verify-findings`.
 
 ## Output Formats
 

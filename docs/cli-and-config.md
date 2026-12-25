@@ -16,7 +16,7 @@ Back to [README](../README.md).
 | `prism config set <key> <value>` | Set a config value |
 | `prism config show` | Show effective configuration |
 | `prism models list` | List known providers and models |
-| `prism models doctor` | Validate provider credentials |
+| `prism models doctor` | Validate provider credentials (`--provider` checks another provider, with its default model) |
 | `prism cache show` | Show cache statistics |
 | `prism cache clear` | Clear cached results |
 | `prism baseline add <id>...` | Accept findings so reviews stop reporting them (`--reason`, `--force`) |
@@ -27,8 +27,8 @@ Back to [README](../README.md).
 | `prism findings stats` | Show confirm rates by category |
 | `prism github <pr>` | Review a pull request and post the findings as a PR review (`--dry-run`) |
 | `prism github post-comments` | Post an existing report as a PR review (`--pr`, `--report`, `--ids`, `--skip-ids`) |
-| `prism eval` | Compare models on the built-in corpus of seeded bugs (`--models`, `--efforts`, `--runs`, `--dry-run`, `--list-cases`) |
-| `prism hook install` | Install git pre-commit hook, where git looks for it (`core.hooksPath` included) |
+| `prism eval` | Compare models on the built-in corpus of seeded bugs (`--models`, `--efforts`, `--runs`, `--dry-run`, `--list-cases`); see [Choosing a Model](eval.md) |
+| `prism hook install` | Install git pre-commit hook, where git looks for it (`core.hooksPath` included; `--fail-on`, `--format`, `--max-findings`) |
 | `prism hook uninstall` | Remove git pre-commit hook |
 | `prism version` | Print version |
 
@@ -45,7 +45,7 @@ All review subcommands (and `prism github`) accept these flags:
 | `--compact` | Emit compact single-line JSON/SARIF (auto-enabled for JSON on non-TTY stdout) | `false` |
 | `--slim` | Slim `discarded`, `suppressed`, and `delta.resolved` JSON entries to compact summaries | `false` |
 | `--verbose` | Emit indented JSON/SARIF with full finding payloads (overrides `--compact` and `--slim`) | `false` |
-| `--out` | Output file path | stdout |
+| `--out` | Output file path. Checked before the review starts, so a path that can't be written to costs nothing | stdout |
 | `--fail-on` | Fail threshold (`none`, `low`, `medium`, `high`) | `none` |
 | `--min-severity` | Lowest severity to report (`none`, `low`, `medium`, `high`). The model is told not to write anything below it, which saves output tokens, and anything below it is dropped. Agents usually set it to their `--fail-on` | `none` |
 | `--confirm-blocking` | `provider:model` asked for a second opinion on each finding at or above `--fail-on`. Refuted findings move to `discarded` with the checker's reason, and a failed check keeps its finding. Up to 20 checks a review, verdicts cached; `coverage.confirm` reports them | |
@@ -59,12 +59,21 @@ All review subcommands (and `prism github`) accept these flags:
 | `--rules` | Rules file path | |
 | `--no-function-context` | Keep plain hunks instead of widening them to their enclosing functions | `false` |
 | `--no-auto-exclude` | Review lockfiles, generated code, minified assets, snapshots and deletions too | `false` |
+| `--no-verify-findings` | Report findings without [checking them against the code](review-pipeline.md#finding-verification) | `false` |
 | `--since` | Compare with an earlier review: a prism JSON report, a SARIF log, or `last` (this repo's last review) | |
 | `--only-new` | With `--since`, report only new findings; they alone decide the exit code | `false` |
 | `--fallback` | `provider:model` to review with when the primary provider fails (auth, retries exhausted, unreachable) | |
 | `--baseline` | Baseline of accepted findings; `none` reports them all | `.prism-baseline.json` at the repo root |
 | `--allow-incomplete` | Exit 0 even when part of the input wasn't reviewed (otherwise exit 5) | `false` |
 | `--no-redact` | Disable inline secret redaction (prints warning; `privacy.redactPaths` still applies) | `false` |
+
+### Invalid Settings
+
+A setting prism can't use fails the run with exit 2 before any model is called, wherever it was set: an unknown `format`, `failOn`, `minSeverity` or `reasoningEffort`, a `--compare` with fewer than two models, or an `--out` that can't be written to. A rules file or baseline that can't be used also fails before any model is called, with exit 4.
+
+### Pre-Commit Hook
+
+`prism hook install` adds a section to the repository's pre-commit hook, keeping what the hook already does, and `prism hook uninstall` removes only that section. The hook runs `prism review staged --fail-on high --format text --max-findings 10`; the flags of `hook install` change those three. A commit is blocked only by findings (exit 1). When the review itself fails, the hook prints a warning and lets the commit through.
 
 ### Mode-Specific Flags
 
@@ -106,12 +115,14 @@ All review subcommands (and `prism github`) accept these flags:
 
 ### Config File
 
-Location: `$XDG_CONFIG_HOME/prism/config.json` (or OS-appropriate equivalent).
+Location: `$XDG_CONFIG_HOME/prism/config.json` when that variable is set. Otherwise `~/.config/prism/config.json` on Linux, `~/Library/Application Support/prism/config.json` on macOS, and `%APPDATA%\prism\config.json` on Windows.
 
 Create a default config:
 ```bash
 prism config init
 ```
+
+`prism config set` takes `provider`, `model`, `format`, `failOn`, `minSeverity`, `confirmBlocking`, `reasoningEffort`, `maxFindings`, `contextLines`, `maxDiffBytes`, `chunkBytes`, `functionContext`, `autoExclude`, `verifyFindings`, `rulesFile`, `baselineFile` and `fallback`. Edit the file for the others, including lists and everything under `prices`, `cache` and `privacy`.
 
 Example `config.json`:
 ```json
@@ -137,6 +148,7 @@ Example `config.json`:
   "fallback": "",
   "autoExclude": true,
   "functionContext": true,
+  "verifyFindings": true,
   "prices": {},
   "cache": {
     "enabled": true,
@@ -167,6 +179,7 @@ Example `config.json`:
 | `PRISM_MAX_CONCURRENCY` | `maxConcurrency` — parallel LLM calls per review (0 = provider default) |
 | `PRISM_RATE_LIMIT_RPM` | `rateLimitRpm` — requests per minute cap (0 = provider default) |
 | `PRISM_FUNCTION_CONTEXT` | `functionContext` — widen hunks to their enclosing functions (default true) |
+| `PRISM_VERIFY_FINDINGS` | `verifyFindings` — check findings against the code before reporting them (default true) |
 | `PRISM_AUTO_EXCLUDE` | `autoExclude` — leave out files not worth reviewing (default true) |
 | `PRISM_FALLBACK` | `fallback` — `provider:model` used when the primary provider fails |
 | `PRISM_BASELINE_FILE` | `baselineFile` — baseline path, relative to the repo root (`none` turns it off) |
@@ -178,4 +191,5 @@ Example `config.json`:
 | `OPENROUTER_API_KEY` | OpenRouter provider |
 | `OPENROUTER_API_URL` | OpenRouter API base URL (default `https://openrouter.ai/api/v1`) |
 | `OLLAMA_HOST` | Custom Ollama endpoint: a URL, or an address as Ollama itself takes it, such as `127.0.0.1:11434` (default `http://localhost:11434`) |
+| `PRISM_OLLAMA_API_KEY` | API key for an `ollama` endpoint that requires one |
 | `GITHUB_TOKEN` | GitHub API token for `prism github` |

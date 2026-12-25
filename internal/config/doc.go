@@ -11,4 +11,6 @@
 // overwrite corrupt JSON config files). Optional boolean settings such as
 // [CacheConfig.Enabled] and [PrivacyConfig.RedactSecrets] use *bool pointers
 // (constructed with [Bool]) so explicit false overrides built-in defaults.
+// Settings with a fixed set of values, such as failOn and format, are checked
+// by [Load] and [SetField], so a misspelt one is an error.
 package config

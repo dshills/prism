@@ -17,7 +17,7 @@ prism baseline show
 prism baseline remove 3f9c0e1a2b4d5e6f
 ```
 
-`add` looks each ID up in the repository's last review and records its path, category and title; `--force` adds an ID that isn't there. Findings match by ID, the fingerprint of the code they're about. An ID covers one quoted piece of code, in one declaration, in one category, so accepting a finding also accepts any other finding of that category on the same code. A baseline file that can't be parsed fails the review rather than being ignored.
+`add` looks each ID up in the repository's last review and records its path, category and title; `--force` adds an ID that isn't there. Findings match by ID, the fingerprint of the code they're about. An ID covers one quoted piece of code, in one declaration, in one category, so accepting a finding also accepts any other finding of that category on the same code. A baseline file that can't be parsed fails the review, before any model is called, rather than being ignored.
 
 ### Inline Comments
 
@@ -85,7 +85,7 @@ prism review staged --rules rules.json
 ```
 
 - **focus**: categories the reviewer should prioritize
-- **severityOverrides**: override default severity (`low`, `medium` or `high`) for specific categories
+- **severityOverrides**: override default severity (`low`, `medium` or `high`) for specific categories. Any other severity is an error, and so is giving one category two severities (`Security` and `security` are the same category)
 - **required**: checks that must be mentioned in the review
 
 ### Rule Sets for Parts of the Repository
