@@ -94,25 +94,13 @@ func newTreeEnv(diff gitctx.DiffResult) TreeEnv {
 	case "commit":
 		env.TipRev = diff.Range
 	case "range":
-		env.TipRev = rangeTip(diff.Range)
+		tip, ok := gitctx.RangeTip(diff.Range)
+		if !ok {
+			env.Mode = "unstaged" // a lone revision is compared with the working tree
+		}
+		env.TipRev = tip
 	}
 	return env
-}
-
-// rangeTip is the right-hand side of "A..B" or "A...B", or HEAD when omitted.
-func rangeTip(r string) string {
-	for _, sep := range []string{"...", ".."} {
-		if i := strings.Index(r, sep); i >= 0 {
-			if tip := r[i+len(sep):]; tip != "" {
-				return tip
-			}
-			return "HEAD"
-		}
-	}
-	if r == "" {
-		return "HEAD"
-	}
-	return r
 }
 
 // verifyCompileClaims discards Go compile-claim findings whose package vets
@@ -272,7 +260,7 @@ func untrackedInputPathspecs(mod string) []string {
 }
 
 // localDepsOnDisk reports a go.work at the repo root, or a go.mod replace
-// directive whose target is a local path ("./" or "../").
+// directive whose target is a local path.
 func localDepsOnDisk(repoRoot string) func(mod string) bool {
 	return func(mod string) bool {
 		if _, err := os.Stat(filepath.Join(repoRoot, "go.work")); err == nil {
@@ -286,7 +274,9 @@ func localDepsOnDisk(repoRoot string) func(mod string) bool {
 	}
 }
 
-var localReplaceRE = regexp.MustCompile(`(?m)=>\s*\.\.?/`)
+// localReplaceRE matches a replace directive's local target, quoted or not:
+// one starting with "./" or "../" (or just ".."), or an absolute path.
+var localReplaceRE = regexp.MustCompile("(?m)=>[ \\t]*[\"`]?(?:\\.\\.?(?:[/\\\\\"`\\s]|$)|/|[A-Za-z]:[/\\\\])")
 
 // moduleRootOnDisk finds the nearest directory at or above dir holding a
 // go.mod, within the repository; "." when none is found below the root.

@@ -668,3 +668,29 @@ func TestConfirmBlocking(t *testing.T) {
 		t.Errorf("SetField: %q, %v", c.ConfirmBlocking, err)
 	}
 }
+
+// A misspelt threshold or format is refused up front: every finding would
+// meet the first, and the second would fail once the review was paid for.
+func TestFormatAndFailOnAreChecked(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PRISM_FORMAT", "")
+	t.Setenv("PRISM_FAIL_ON", "")
+	for _, ok := range []map[string]string{nil, {"format": "md", "failOn": "none"}, {"format": "sarif", "failOn": "high"}} {
+		if _, err := Load(ok); err != nil {
+			t.Errorf("Load(%v): %v", ok, err)
+		}
+	}
+	for key, bad := range map[string]string{"format": "yaml", "failOn": "hgih"} {
+		if _, err := Load(map[string]string{key: bad}); err == nil {
+			t.Errorf("Load accepted %s %q", key, bad)
+		}
+		cfg := Default()
+		if err := SetField(&cfg, key, bad); err == nil {
+			t.Errorf("SetField accepted %s %q", key, bad)
+		}
+	}
+	t.Setenv("PRISM_FAIL_ON", "critical")
+	if _, err := Load(nil); err == nil {
+		t.Error("Load accepted PRISM_FAIL_ON=critical")
+	}
+}

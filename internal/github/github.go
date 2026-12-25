@@ -7,14 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dshills/prism/internal/diffutil"
+	"github.com/dshills/prism/internal/output"
 	"github.com/dshills/prism/internal/review"
 )
 
@@ -49,9 +49,9 @@ func NewClient() (*Client, error) {
 
 // GetPRDiff fetches the diff for a pull request.
 func (c *Client) GetPRDiff(ctx context.Context, owner, repo string, prNumber int) (string, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/pulls/%d", c.apiURL, owner, repo, prNumber)
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls/%d", c.apiURL, owner, repo, prNumber)
 
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return "", fmt.Errorf("creating request: %w", err)
 	}
@@ -82,49 +82,6 @@ func (c *Client) GetPRDiff(ctx context.Context, owner, repo string, prNumber int
 	return string(body), nil
 }
 
-// PRFile represents a file changed in a pull request.
-type PRFile struct {
-	Filename string `json:"filename"`
-}
-
-// GetPRFiles fetches the list of files changed in a pull request.
-func (c *Client) GetPRFiles(ctx context.Context, owner, repo string, prNumber int) ([]string, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/files", c.apiURL, owner, repo, prNumber)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-
-	resp, err := c.httpCli.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetching PR files: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GitHub API error (status %d): %s", resp.StatusCode, string(body))
-	}
-
-	var files []PRFile
-	if err := json.Unmarshal(body, &files); err != nil {
-		return nil, fmt.Errorf("parsing response: %w", err)
-	}
-
-	names := make([]string, len(files))
-	for i, f := range files {
-		names[i] = f.Filename
-	}
-	return names, nil
-}
-
 // ReviewComment represents an inline comment on a PR review.
 type ReviewComment struct {
 	Path string `json:"path"`
@@ -141,14 +98,14 @@ type ReviewRequest struct {
 
 // PostReview posts a pull request review with inline comments.
 func (c *Client) PostReview(ctx context.Context, owner, repo string, prNumber int, review ReviewRequest) error {
-	url := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews", c.apiURL, owner, repo, prNumber)
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews", c.apiURL, owner, repo, prNumber)
 
 	payload, err := json.Marshal(review)
 	if err != nil {
 		return fmt.Errorf("marshaling review: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("creating request: %w", err)
 	}
@@ -192,21 +149,9 @@ func CommentableLines(diff string) map[string]map[int]bool {
 			lines = map[int]bool{}
 			out[path] = lines
 		}
-		cur := 0
-		for _, l := range strings.Split(section, "\n") {
-			switch {
-			case strings.HasPrefix(l, "diff --git "):
-				cur = 0
-			case strings.HasPrefix(l, "@@ "):
-				cur = 0
-				if _, after, ok := strings.Cut(l, " +"); ok {
-					n, _, _ := strings.Cut(after, ",")
-					n, _, _ = strings.Cut(n, " ")
-					cur, _ = strconv.Atoi(n)
-				}
-			case cur > 0 && (strings.HasPrefix(l, "+") || strings.HasPrefix(l, " ")):
-				lines[cur] = true
-				cur++
+		for _, l := range diffutil.PostImageLines(section) {
+			if !l.Removed {
+				lines[l.NewLine] = true
 			}
 		}
 	}
@@ -233,7 +178,7 @@ func BuildGitHubReviewForDiff(findings []review.Finding, diff string) ReviewRequ
 func buildReview(findings []review.Finding, inline func(path string, line int) bool) ReviewRequest {
 	var high, medium, low int
 	var bodyComments []string
-	var comments []ReviewComment
+	comments := []ReviewComment{} // sent as [], not null, when there are none
 
 	for _, f := range findings {
 		switch f.Severity {
@@ -297,7 +242,7 @@ func formatInlineComment(f review.Finding) string {
 	fmt.Fprintf(&sb, "**%s** (%s, %s, confidence: %.0f%%)\n\n", f.Title, f.Severity, f.Category, f.Confidence*100)
 	sb.WriteString(f.Message)
 	if f.Suggestion != "" {
-		fmt.Fprintf(&sb, "\n\n**Suggestion:**\n```\n%s\n```", f.Suggestion)
+		fmt.Fprintf(&sb, "\n\n**Suggestion:**\n%s", output.CodeFence("", f.Suggestion))
 	}
 	return sb.String()
 }
@@ -311,31 +256,46 @@ func formatFindingBody(f review.Finding) string {
 	return sb.String()
 }
 
-var (
-	httpsRemoteRe = regexp.MustCompile(`https?://[^/]+/([^/]+)/([^/.\s]+)`)
-	sshRemoteRe   = regexp.MustCompile(`[^@]+@[^:]+:([^/]+)/([^/.\s]+)`)
-)
-
 // DetectRepo parses owner/repo from the git remote origin URL.
 func DetectRepo() (owner, repo string, err error) {
 	out, err := exec.Command("git", "remote", "get-url", "origin").Output()
 	if err != nil {
 		return "", "", fmt.Errorf("cannot detect repo: git remote get-url origin failed: %w", err)
 	}
-	url := strings.TrimSpace(string(out))
-	return ParseRemoteURL(url)
+	return ParseRemoteURL(strings.TrimSpace(string(out)))
 }
 
-// ParseRemoteURL extracts owner/repo from a git remote URL.
-func ParseRemoteURL(url string) (owner, repo string, err error) {
-	// Strip .git suffix
-	url = strings.TrimSuffix(url, ".git")
+// ParseRemoteURL extracts owner/repo from a git remote URL: https, ssh:// or
+// the scp-like "git@host:owner/repo".
+func ParseRemoteURL(remote string) (owner, repo string, err error) {
+	path := ""
+	if strings.Contains(remote, "://") {
+		if u, err := url.Parse(remote); err == nil {
+			path = u.Path
+		}
+	} else {
+		_, path, _ = strings.Cut(remote, ":")
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 2 {
+		owner, repo = parts[0], strings.TrimSuffix(parts[1], ".git")
+	}
+	if owner == "" || repo == "" {
+		return "", "", fmt.Errorf("cannot parse owner/repo from remote URL: %s", redactUserinfo(remote))
+	}
+	return owner, repo, nil
+}
 
-	if m := httpsRemoteRe.FindStringSubmatch(url); len(m) == 3 {
-		return m[1], m[2], nil
+// redactUserinfo hides the token a remote can carry. It does not parse the
+// URL, which may be the one that could not be parsed.
+func redactUserinfo(remote string) string {
+	at := strings.LastIndex(remote, "@")
+	if at < 0 {
+		return remote
 	}
-	if m := sshRemoteRe.FindStringSubmatch(url); len(m) == 3 {
-		return m[1], m[2], nil
+	scheme := ""
+	if s, _, ok := strings.Cut(remote[:at], "://"); ok {
+		scheme = s + "://"
 	}
-	return "", "", fmt.Errorf("cannot parse owner/repo from remote URL: %s", url)
+	return scheme + "xxxxx" + remote[at:]
 }

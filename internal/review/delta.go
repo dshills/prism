@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -192,8 +193,12 @@ func readSARIF(data []byte) (prior *PriorReview, onlyNew bool, err error) {
 				Message:  res.Message.Text,
 			}
 			for _, l := range res.Locations {
+				path := l.PhysicalLocation.ArtifactLocation.URI
+				if p, err := url.PathUnescape(path); err == nil {
+					path = p
+				}
 				f.Locations = append(f.Locations, Location{
-					Path:  l.PhysicalLocation.ArtifactLocation.URI,
+					Path:  path,
 					Lines: LineRange{Start: l.PhysicalLocation.Region.StartLine, End: l.PhysicalLocation.Region.EndLine},
 				})
 			}

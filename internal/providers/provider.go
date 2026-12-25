@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -101,8 +102,32 @@ type Reviewer interface {
 	Name() string
 }
 
-// New creates a provider by name.
+// configError is a provider that cannot be created as configured: its API key
+// is not set, or there is no such provider.
+type configError struct{ err error }
+
+func (e *configError) Error() string { return e.err.Error() }
+func (e *configError) Unwrap() error { return e.err }
+
+// IsConfigError reports whether err is, or wraps, a provider that cannot be
+// used as configured: one that cannot be created, or that refuses its API key
+// (IsAuthError).
+func IsConfigError(err error) bool {
+	var ce *configError
+	return errors.As(err, &ce) || IsAuthError(err)
+}
+
+// New creates a provider by name. Its error is a configuration error
+// (IsConfigError).
 func New(provider, model string) (Reviewer, error) {
+	r, err := create(provider, model)
+	if err != nil {
+		return nil, &configError{err}
+	}
+	return r, nil
+}
+
+func create(provider, model string) (Reviewer, error) {
 	switch provider {
 	case "anthropic":
 		return NewAnthropic(model)

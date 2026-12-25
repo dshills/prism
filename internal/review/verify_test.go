@@ -447,12 +447,28 @@ func TestVerifyCompileClaims_TimeoutAndBudget(t *testing.T) {
 	}
 }
 
-func TestRangeTip(t *testing.T) {
-	for in, want := range map[string]string{
-		"origin/main..HEAD": "HEAD", "a..feature": "feature", "a...b": "b", "a..": "HEAD", "": "HEAD", "abc123": "abc123",
+// A range's tip is what the diff's new side shows. A lone revision is compared
+// with the working tree, so that is what its findings are checked against.
+func TestNewTreeEnv_Range(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"origin/main..HEAD": {"range", "HEAD"}, "a..feature": {"range", "feature"}, "a...b": {"range", "b"}, "a..": {"range", "HEAD"},
+		"abc^!": {"range", "abc"}, "abc^-2": {"range", "abc"}, "main": {"unstaged", ""},
 	} {
-		if got := rangeTip(in); got != want {
-			t.Errorf("rangeTip(%q) = %q, want %q", in, got, want)
+		env := newTreeEnv(gitctx.DiffResult{Mode: "range", Range: in})
+		if env.Mode != want[0] || env.TipRev != want[1] {
+			t.Errorf("%q: mode %q, tip %q, want %v", in, env.Mode, env.TipRev, want)
+		}
+	}
+}
+
+func TestLocalReplace(t *testing.T) {
+	for in, want := range map[string]bool{
+		"replace a => ./a": true, "replace a => ../a": true, "replace a => ..": true, "replace a v1.2.3 => /src/a": true,
+		`replace a => "../a"`: true, "replace (\n\ta => .\n)": true, `replace a => C:\src\a`: true, `replace a => ..\a`: true,
+		"replace a => b v1.2.3": false, "replace a => example.com/b v1.0.0": false, "require a v1.0.0": false,
+	} {
+		if got := localReplaceRE.MatchString(in); got != want {
+			t.Errorf("localReplaceRE(%q) = %v", in, got)
 		}
 	}
 }

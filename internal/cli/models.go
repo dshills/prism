@@ -39,14 +39,11 @@ var modelsDoctorCmd = &cobra.Command{
 			return err
 		}
 
-		providerName := cfg.Provider
-		if flagProvider != "" {
-			providerName = flagProvider
-		}
+		providerName, model := cfg.Provider, doctorModel(cfg)
 
-		_, _ = fmt.Fprintf(os.Stdout, "Checking %s...\n", providerName)
+		_, _ = fmt.Fprintf(os.Stdout, "Checking %s (%s)...\n", providerName, model)
 
-		p, err := providers.New(providerName, cfg.Model)
+		p, err := providers.New(providerName, model)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 			exitCode = ExitAuthError
@@ -81,6 +78,28 @@ var modelsDoctorCmd = &cobra.Command{
 		_, _ = fmt.Fprintf(os.Stdout, "OK: %s is configured and responding\n", providerName)
 		return nil
 	},
+}
+
+// doctorModel is the model to check --provider with. The configured one is
+// another provider's when only the provider was named, so a known model of
+// its own is asked instead.
+func doctorModel(cfg config.Config) string {
+	if flagProvider == "" || os.Getenv("PRISM_MODEL") != "" {
+		return cfg.Model
+	}
+	own := cfg // the configuration without the flag
+	if c, err := config.Load(nil); err == nil {
+		own = c
+	}
+	if own.Provider == flagProvider {
+		return cfg.Model
+	}
+	for _, info := range providers.KnownModels() {
+		if info.Provider == flagProvider {
+			return info.Models[0]
+		}
+	}
+	return cfg.Model
 }
 
 func init() {

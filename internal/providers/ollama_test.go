@@ -176,6 +176,14 @@ func TestNewOllama_URLNormalization(t *testing.T) {
 			host:    "http://192.168.1.100:11434",
 			wantURL: "http://192.168.1.100:11434/v1/chat/completions",
 		},
+		// The forms Ollama's own OLLAMA_HOST takes.
+		{name: "no scheme", host: "127.0.0.1:8080", wantURL: "http://127.0.0.1:8080/v1/chat/completions"},
+		{name: "no scheme or port", host: "gpu.local", wantURL: "http://gpu.local:11434/v1/chat/completions"},
+		{name: "every address", host: "0.0.0.0", wantURL: "http://127.0.0.1:11434/v1/chat/completions"},
+		{name: "every address with a scheme", host: "http://0.0.0.0:9999", wantURL: "http://127.0.0.1:9999/v1/chat/completions"},
+		{name: "port only", host: ":9999", wantURL: "http://127.0.0.1:9999/v1/chat/completions"},
+		{name: "IPv6", host: "[::1]:9999", wantURL: "http://[::1]:9999/v1/chat/completions"},
+		{name: "https without a port", host: "https://ollama.example.com", wantURL: "https://ollama.example.com/v1/chat/completions"},
 	}
 
 	for _, tt := range tests {

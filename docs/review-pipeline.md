@@ -16,7 +16,7 @@ prism review codebase --paths "**/*.go" --max-findings-per-file 5
 prism review codebase --exclude "**/*_test.go" --fail-on high
 ```
 
-Codebase mode reads all git-tracked, non-binary source files and sends them as plain file sections (`=== FILE: <path> (lines 1-N) ===`) rather than synthetic unified diffs. It always uses chunked review with bounded concurrency, and tracks any truncation against `--max-diff-bytes`. Use `--paths` and `--exclude` to scope the review, and `--max-findings-per-file` to cap findings per file (default: 10).
+Codebase mode reads all git-tracked, non-binary source files and sends them as plain file sections (`=== FILE: <path> (lines 1-N) ===`) rather than synthetic unified diffs. It always uses chunked review with bounded concurrency, and tracks any truncation against `--max-diff-bytes`. Use `--paths` and `--exclude` to scope the review, and `--max-findings-per-file` to cap findings per file (default: 10). Run in a subdirectory, it reviews the files below it. Symlinks aren't followed, and files over 1 MB are left out and listed in `coverage.excluded`.
 
 ## Multi-Model Compare
 

@@ -68,13 +68,12 @@ func (m *MarkdownWriter) Write(w io.Writer, report *review.Report) error {
 		for _, f := range findings {
 			loc := primaryLocation(f)
 			ew.printf("### %s%s\n\n", f.Title, deltaMark(f))
+			commit := ""
 			if loc.Commit != "" {
-				ew.printf("**`%s:%d-%d`** | %s | Confidence: %.0f%% | Commit: `%s` | ID: `%s`\n\n",
-					loc.Path, loc.Lines.Start, loc.Lines.End, f.Category, f.Confidence*100, loc.Commit, f.ID)
-			} else {
-				ew.printf("**`%s:%d-%d`** | %s | Confidence: %.0f%% | ID: `%s`\n\n",
-					loc.Path, loc.Lines.Start, loc.Lines.End, f.Category, f.Confidence*100, f.ID)
+				commit = " | Commit: `" + loc.Commit + "`"
 			}
+			ew.printf("**`%s`** | %s | Confidence: %.0f%%%s | ID: `%s`\n\n",
+				formatLocation(loc), f.Category, f.Confidence*100, commit, f.ID)
 			ew.printf("%s\n\n", f.Message)
 
 			if f.Suggestion != "" {
@@ -82,15 +81,15 @@ func (m *MarkdownWriter) Write(w io.Writer, report *review.Report) error {
 				// Wrap suggestion in code fence if it looks like code
 				if looksLikeCode(f.Suggestion) {
 					lang := inferLang(loc.Path)
-					ew.printf("```%s\n%s\n```\n\n", lang, f.Suggestion)
+					ew.printf("%s\n\n", CodeFence(lang, f.Suggestion))
 				} else {
 					ew.printf("> %s\n\n", strings.ReplaceAll(f.Suggestion, "\n", "\n> "))
 				}
 			}
 
 			if f.Fix != nil {
-				ew.printf("**Fix** (exact replacement):\n\n```diff\n%s\n%s\n```\n\n",
-					prefixLines(f.Fix.Before, "-"), prefixLines(f.Fix.After, "+"))
+				ew.printf("**Fix** (exact replacement):\n\n%s\n\n",
+					CodeFence("diff", prefixLines(f.Fix.Before, "-")+"\n"+prefixLines(f.Fix.After, "+")))
 			}
 
 			ew.printf("---\n\n")
@@ -118,6 +117,22 @@ func provenanceSuffix(provenance []review.Provenance) string {
 		return ""
 	}
 	return " (AI-generated: " + label + ")"
+}
+
+// CodeFence is code as a fenced markdown block. The fence is longer than any
+// run of backticks in code, which would otherwise close it.
+func CodeFence(lang, code string) string {
+	longest, run := 0, 0
+	for i := range len(code) {
+		if code[i] != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	fence := strings.Repeat("`", max(3, longest+1))
+	return fence + lang + "\n" + code + "\n" + fence
 }
 
 func mdSeverityIcon(s review.Severity) string {

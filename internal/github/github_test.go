@@ -85,37 +85,6 @@ func TestGetPRDiff_401(t *testing.T) {
 	}
 }
 
-func TestGetPRFiles(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/owner/repo/pulls/42/files" {
-			t.Errorf("Path = %q", r.URL.Path)
-		}
-		files := []PRFile{
-			{Filename: "main.go"},
-			{Filename: "util.go"},
-		}
-		_ = json.NewEncoder(w).Encode(files)
-	}))
-	defer server.Close()
-
-	c := &Client{
-		token:   "test-token",
-		apiURL:  server.URL,
-		httpCli: server.Client(),
-	}
-
-	files, err := c.GetPRFiles(context.Background(), "owner", "repo", 42)
-	if err != nil {
-		t.Fatalf("GetPRFiles error: %v", err)
-	}
-	if len(files) != 2 {
-		t.Fatalf("files count = %d, want 2", len(files))
-	}
-	if files[0] != "main.go" || files[1] != "util.go" {
-		t.Errorf("files = %v", files)
-	}
-}
-
 func TestPostReview(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
@@ -194,6 +163,12 @@ func TestParseRemoteURL(t *testing.T) {
 			wantOwner: "dshills",
 			wantRepo:  "prism",
 		},
+		{name: "dotted name", url: "https://github.com/vercel/next.js.git", wantOwner: "vercel", wantRepo: "next.js"},
+		{name: "SSH dotted name", url: "git@github.com:vercel/next.js", wantOwner: "vercel", wantRepo: "next.js"},
+		{name: "ssh URL", url: "ssh://git@github.com/dshills/prism.git", wantOwner: "dshills", wantRepo: "prism"},
+		{name: "ssh URL with port", url: "ssh://git@ssh.github.com:443/dshills/prism.git", wantOwner: "dshills", wantRepo: "prism"},
+		{name: "HTTPS with token", url: "https://x:tok@github.com/dshills/prism/", wantOwner: "dshills", wantRepo: "prism"},
+		{name: "no repo", url: "https://github.com/dshills", wantErr: true},
 		{
 			name:    "invalid",
 			url:     "not-a-url",
@@ -290,5 +265,37 @@ func TestBuildGitHubReviewForDiff(t *testing.T) {
 	r := BuildGitHubReviewForDiff([]review.Finding{at(2), at(40)}, diff)
 	if len(r.Comments) != 1 || r.Comments[0].Line != 2 || !strings.Contains(r.Body, "General Findings") {
 		t.Errorf("review = %+v", r)
+	}
+}
+
+// With nothing to place inline the comments are an empty list, not null, and
+// a suggestion that holds a code fence stays inside its own.
+func TestBuildGitHubReview_Payload(t *testing.T) {
+	data, err := json.Marshal(BuildGitHubReviewForDiff(nil, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"comments":[]`) {
+		t.Errorf("payload = %s", data)
+	}
+	body := formatInlineComment(review.Finding{Suggestion: "```go\nx()\n```"})
+	if !strings.Contains(body, "````\n```go\nx()\n```\n````") {
+		t.Errorf("comment = %q", body)
+	}
+}
+
+func TestParseRemoteURL_ErrorHidesToken(t *testing.T) {
+	for _, remote := range []string{
+		"https://user:s3cret@github.com",
+		"https://user:s3cret@github.com:port/owner/repo", // not a valid URL
+		"https:user:s3cret@github.com",
+		"s3cret@github.com",
+	} {
+		_, _, err := ParseRemoteURL(remote)
+		if err == nil {
+			t.Errorf("%s: no error", remote)
+		} else if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "github.com") {
+			t.Errorf("%s: error %q", remote, err)
+		}
 	}
 }

@@ -91,7 +91,7 @@ func notifyRateLimit(ctx context.Context, d time.Duration) {
 	}
 }
 
-// newServerError is the error for a 5xx response with header h and body.
+// newServerError is the error for a 5xx or 408 response with header h and body.
 func newServerError(status int, h http.Header, body string) *serverError {
 	return &serverError{statusCode: status, body: body, retryAfter: parseRetryAfter(h, time.Now())}
 }

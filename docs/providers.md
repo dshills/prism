@@ -94,7 +94,7 @@ ollama pull llama3
 prism review unstaged --provider ollama --model llama3
 ```
 
-Set `OLLAMA_HOST` to use a custom Ollama endpoint (default: `http://localhost:11434`).
+Set `OLLAMA_HOST` to use a custom Ollama endpoint (default: `http://localhost:11434`). It can be a URL or an address without a scheme, as Ollama's own setting is (`127.0.0.1:11434`).
 
 ### Wafer
 

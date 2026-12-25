@@ -101,12 +101,34 @@ func generateFindingID(f Finding) string {
 }
 
 // identifyFindings sets each finding's ID from reviewed, the text the model
-// was given (one chunk, or the whole diff), so the anchor can be found.
+// was given (one chunk, or the whole diff), so the anchor can be found. It
+// first corrects a path the model wrote another way (reviewedPath).
 func identifyFindings(findings []Finding, reviewed string) {
 	files := indexFiles(reviewed)
 	for i := range findings {
+		if locs := findings[i].Locations; len(locs) > 0 {
+			locs[0].Path = reviewedPath(locs[0].Path, files)
+		}
 		findings[i].ID = fingerprintID(fingerprintBase(findings[i], files))
 	}
+}
+
+// reviewedPath is the reviewed file a model's path names: the path itself, or
+// what is left of it without the "./", "/" or diff side ("a/", "b/") a model
+// can write before it. A path that names no reviewed file is kept as it is.
+func reviewedPath(path string, files map[string][]indexedLine) string {
+	if _, ok := files[path]; ok {
+		return path
+	}
+	p := strings.TrimSpace(path)
+	for _, prefix := range []string{"", "./", "/", "a/", "b/"} {
+		if rest, ok := strings.CutPrefix(p, prefix); ok {
+			if _, ok := files[rest]; ok {
+				return rest
+			}
+		}
+	}
+	return path
 }
 
 // parseReviewedFindings parses a model response, or a cached one, for the

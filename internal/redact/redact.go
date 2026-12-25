@@ -11,11 +11,12 @@ import (
 
 const placeholder = "[REDACTED]"
 
-// combinedSecretPattern is a single alternation of all inline secret heuristics.
-// Each alternative uses (?i:...) to scope case-insensitivity to that branch
+// secretPattern is a single alternation of all inline secret heuristics,
+// anchored: redactInline runs it only where a secret can start, and an
+// alternative that starts with other text than these needs a case in anchorAt. Each alternative uses (?i:...) to scope case-insensitivity to that branch
 // only, avoiding flag leakage across alternatives.
-var combinedSecretPattern = regexp.MustCompile(
-	`(?:` +
+var secretPattern = regexp.MustCompile(
+	`^(?:` +
 		// Generic API keys (long hex/base64 strings after common key patterns)
 		`(?i:(?:api[_-]?key|apikey|api[_-]?secret)\s*(?::=|[:=])\s*["']?[A-Za-z0-9/+=_-]{20,}["']?)` + `|` +
 		// AWS access key IDs
@@ -55,8 +56,7 @@ var (
 
 // Secrets replaces detected secrets in text with [REDACTED].
 func Secrets(text string) string {
-	text = redactPEMBlocks(text)
-	return combinedSecretPattern.ReplaceAllString(text, placeholder)
+	return redactInline(redactPEMBlocks(text))
 }
 
 // stripArmorPrefixes removes leading comment or blockquote prefixes.
@@ -116,7 +116,12 @@ func extractQuotedStrings(s string) []string {
 }
 
 func isFileBoundary(raw string) bool {
-	return strings.HasPrefix(raw, "diff --git ") || strings.HasPrefix(raw, "=== FILE: ")
+	for _, p := range []string{"diff --git ", "diff --cc ", "diff --combined ", "=== FILE: "} {
+		if strings.HasPrefix(raw, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func splitDiffPrefix(rawNoCR string) (diffPfx, body string) {

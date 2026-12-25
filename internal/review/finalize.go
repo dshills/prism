@@ -24,7 +24,8 @@ import (
 // calls and tokens are added to cov (which may be nil).
 func FinalizeFindings(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, cov *Coverage) ([]Finding, []Discard, []Suppression, error) {
 	findings = dropBelow(findings, cfg.MinSeverity)
-	findings, discarded := VerifyFindings(ctx, findings, diff, cfg)
+	files := reviewedFiles(ctx, diff)
+	findings, discarded := verifyFindings(ctx, findings, diff, cfg, files)
 
 	baseline, err := LoadBaseline(BaselinePath(cfg, diff.Repo.Root))
 	if err != nil {
@@ -33,7 +34,7 @@ func FinalizeFindings(ctx context.Context, findings []Finding, diff gitctx.DiffR
 	// Directives are read from the code itself, not the redacted text the
 	// model saw: redaction rewrites string contents, which would stop the diff
 	// matching the file it is checked against.
-	findings, inline := applyIgnores(findings, diff.Diff, reviewedFiles(ctx, diff))
+	findings, inline := applyIgnores(findings, diff.Diff, files)
 	findings, accepted := applyBaseline(findings, baseline)
 	suppressed := append(append([]Suppression{}, inline...), accepted...)
 
@@ -74,29 +75,52 @@ func dropBelow(findings []Finding, minSeverity string) []Finding {
 // tree for unstaged changes, the index for staged ones, the tip revision for
 // a commit or range. It is nil where that cannot be had (a GitHub PR review,
 // a snippet, no repository), and a codebase review already has whole files.
+// Each file is read once: every read but the working tree's runs git.
 func reviewedFiles(ctx context.Context, diff gitctx.DiffResult) fileSource {
 	root := diff.Repo.Root
 	if root == "" {
 		return nil
 	}
+	workingTree := func(path string) (string, bool) {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+		return string(data), err == nil
+	}
 	var rev string
 	switch diff.Mode {
 	case "unstaged":
-		return func(path string) (string, bool) {
-			data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-			return string(data), err == nil
-		}
+		return readOnce(workingTree)
 	case "staged":
 		rev = "" // ":path" is the index
 	case "commit":
 		rev = diff.Range
 	case "range":
-		rev = rangeTip(diff.Range)
+		tip, ok := gitctx.RangeTip(diff.Range)
+		if !ok {
+			return readOnce(workingTree) // what git compares a lone revision with
+		}
+		rev = tip
 	default:
 		return nil
 	}
-	return func(path string) (string, bool) {
+	return readOnce(func(path string) (string, bool) {
 		out, err := execGit{}.Run(ctx, root, "show", rev+":"+path)
 		return out, err == nil
+	})
+}
+
+// readOnce is files, remembering what each path gave.
+func readOnce(files fileSource) fileSource {
+	type result struct {
+		content string
+		ok      bool
+	}
+	seen := map[string]result{}
+	return func(path string) (string, bool) {
+		r, done := seen[path]
+		if !done {
+			r.content, r.ok = files(path)
+			seen[path] = r
+		}
+		return r.content, r.ok
 	}
 }

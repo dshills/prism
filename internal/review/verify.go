@@ -32,6 +32,10 @@ const (
 // its reason, never dropped silently. With verification turned off, findings
 // pass through unchanged, fixes included.
 func VerifyFindings(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config) (kept []Finding, discarded []Discard) {
+	return verifyFindings(ctx, findings, diff, cfg, reviewedFiles(ctx, diff))
+}
+
+func verifyFindings(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, files fileSource) (kept []Finding, discarded []Discard) {
 	if !cfg.ShouldVerifyFindings() {
 		return findings, []Discard{}
 	}
@@ -41,7 +45,7 @@ func VerifyFindings(ctx context.Context, findings []Finding, diff gitctx.DiffRes
 	kept, compileDiscarded := verifyCompileClaims(ctx, kept, treeEnvFor(diff))
 	// Fixes are checked against the code itself, not the redacted text: an
 	// agent applies them to the real file.
-	kept = verifyFixes(kept, diff.Diff, reviewedFiles(ctx, diff))
+	kept = verifyFixes(kept, diff.Diff, files)
 	return kept, append(discarded, compileDiscarded...)
 }
 

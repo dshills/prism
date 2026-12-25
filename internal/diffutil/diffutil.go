@@ -108,7 +108,7 @@ func parseFileHeaderFull(line string) (path string, startLine, endLine int, part
 }
 
 // SplitSections splits a unified diff or plain codebase bundle into per-file
-// sections. Each section starts with a "diff --git" line or a plain file
+// sections. Each section starts with a diff header (isDiffHeader) or a plain file
 // header ("=== FILE: <path> (lines <start>-<end>) ==="). While reading a plain
 // file section, its declared line count is consumed verbatim so source lines
 // starting with "diff --git" or "=== FILE: " cannot split the file.
@@ -129,7 +129,7 @@ func SplitSections(diff string) []string {
 			continue
 		}
 		_, start, end, _, isPlain := parseFileHeaderFull(line)
-		isDiffStart := strings.HasPrefix(line, "diff --git")
+		isDiffStart := isDiffHeader(line)
 		if (isPlain || isDiffStart) && current.Len() > 0 {
 			sections = append(sections, current.String())
 			current.Reset()
@@ -147,6 +147,26 @@ func SplitSections(diff string) []string {
 		}
 	}
 	return sections
+}
+
+// combinedPrefixes start the header of a merge's combined diff, which names
+// one path.
+var combinedPrefixes = []string{"diff --cc ", "diff --combined "}
+
+// isDiffHeader reports whether line starts a file's section in git's output:
+// "diff --git", or a combined diff's "diff --cc" or "diff --combined", which
+// must not be read as more of the file before it.
+func isDiffHeader(line string) bool {
+	return strings.HasPrefix(line, "diff --git") || combinedPath(line) != ""
+}
+
+func combinedPath(line string) string {
+	for _, prefix := range combinedPrefixes {
+		if p, ok := strings.CutPrefix(line, prefix); ok {
+			return unquoteGitPath(p)
+		}
+	}
+	return ""
 }
 
 // PathsFromSection returns every distinct file path referenced in a section's
@@ -189,6 +209,7 @@ func PathsFromSection(section string) []string {
 	}
 	// Fallback for binary or mode-only sections that omit ---/+++ headers.
 	if len(paths) == 0 {
+		add(combinedPath(strings.TrimSuffix(first, "\r")))
 		if oldP, newP, ok := parseDiffGitHeader(strings.TrimSuffix(first, "\r")); ok {
 			add(oldP)
 			add(newP)
@@ -418,7 +439,19 @@ func PostImageLines(section string) []Line {
 	hunk := 0
 	heading := ""
 	inHunk := false
+	// An empty line is a blank context line written without its leading space
+	// (diff.suppressBlankEmpty, or an editor that trims), so it counts in the
+	// numbering, unless nothing of the section follows it.
+	blanks := 0
 	for _, raw := range strings.Split(section, "\n") {
+		if inHunk && raw == "" {
+			blanks++
+			continue
+		}
+		for ; blanks > 0; blanks-- {
+			out = append(out, Line{NewLine: newLine, Hunk: hunk, Heading: heading})
+			newLine++
+		}
 		if strings.HasPrefix(raw, "@@") {
 			newLine = hunkNewStart(raw)
 			heading = hunkHeading(raw)
@@ -426,7 +459,7 @@ func PostImageLines(section string) []Line {
 			inHunk = true
 			continue
 		}
-		if !inHunk || raw == "" {
+		if !inHunk {
 			continue
 		}
 		switch raw[0] {

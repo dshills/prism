@@ -194,6 +194,12 @@ func Load(overrides map[string]string) (Config, error) {
 		return Config{}, err
 	}
 	mergeOverrides(&cfg, overrides)
+	if err := CheckFormat(cfg.Format); err != nil {
+		return Config{}, err
+	}
+	if err := CheckFailOn(cfg.FailOn); err != nil {
+		return Config{}, err
+	}
 	if err := checkSeverityLevel("minSeverity", cfg.MinSeverity); err != nil {
 		return Config{}, err
 	}
@@ -227,6 +233,20 @@ func CheckEffort(v string) error {
 	}
 	return fmt.Errorf("reasoningEffort must be none, minimal, low, medium, high, xhigh or max, got %q", v)
 }
+
+// CheckFormat rejects an output format prism does not have, which would
+// otherwise be found out when the finished review is written.
+func CheckFormat(v string) error {
+	switch v {
+	case "text", "json", "markdown", "md", "sarif":
+		return nil
+	}
+	return fmt.Errorf("format must be text, json, markdown or sarif, got %q", v)
+}
+
+// CheckFailOn rejects a threshold that is not one: every finding would be at
+// or above it.
+func CheckFailOn(v string) error { return checkSeverityLevel("failOn", v) }
 
 // checkSeverityLevel rejects a severity level that is not none, low, medium
 // or high (empty is unset).
@@ -499,8 +519,14 @@ func SetField(cfg *Config, key, value string) error {
 	case "model":
 		cfg.Model = value
 	case "format":
+		if err := CheckFormat(value); err != nil {
+			return err
+		}
 		cfg.Format = value
 	case "failOn":
+		if err := CheckFailOn(value); err != nil {
+			return err
+		}
 		cfg.FailOn = value
 	case "minSeverity":
 		if err := checkSeverityLevel("minSeverity", value); err != nil {

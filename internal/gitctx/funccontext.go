@@ -2,6 +2,7 @@ package gitctx
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/dshills/prism/internal/diffutil"
@@ -18,26 +19,49 @@ const (
 )
 
 // gitDiffConfigArgs normalize git diff output regardless of the user's git
-// configuration (non-ASCII quoting, noprefix, mnemonic prefixes).
+// configuration (non-ASCII quoting, noprefix, mnemonic prefixes, paths
+// relative to the working directory, submodules shown as logs, and blank
+// context lines written without their leading space).
 var gitDiffConfigArgs = []string{
 	"-c", "core.quotepath=false",
 	"-c", "diff.noprefix=false",
 	"-c", "diff.mnemonicPrefix=false",
+	"-c", "diff.relative=false",
+	"-c", "diff.submodule=short",
+	"-c", "diff.suppressBlankEmpty=false",
 }
 
-// gitDiff runs `git <prefix> <args>` and, with opts.FunctionContext, the same
-// with --function-context, then takes each file's widened section when it
-// grew within limits. It returns the diff and how many files were widened.
-// The widened run is a bonus: if it fails, the plain diff stands.
-func gitDiff(ctx context.Context, prefix []string, opts DiffOptions) (string, int, error) {
-	args := buildDiffArgs(opts)
-	diffFlags := []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}
-	plainArgs := make([]string, 0, len(gitDiffConfigArgs)+len(prefix)+len(diffFlags)+len(args))
-	plainArgs = append(plainArgs, gitDiffConfigArgs...)
-	plainArgs = append(plainArgs, prefix...)
-	plainArgs = append(plainArgs, diffFlags...)
-	plainArgs = append(plainArgs, args...)
-	plain, err := gitOutputCtx(ctx, plainArgs...)
+// gitDiffFlags do the same for what has a flag. --no-textconv keeps the
+// lines those of the file itself, not a converter's rendering of it.
+var gitDiffFlags = []string{"--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}
+
+// gitDiff runs git with command (a diff or show, and its revisions) and,
+// with opts.FunctionContext, the same with --function-context beside it, then
+// takes each file's widened section when it grew within limits. It returns the
+// diff and how many files were widened. The widened run is a bonus: if it
+// fails, the plain diff stands.
+func gitDiff(ctx context.Context, command []string, opts DiffOptions) (string, int, error) {
+	run := func(ctx context.Context, extra ...string) (string, error) {
+		args := slices.Concat(gitDiffConfigArgs, command, gitDiffFlags, extra, buildDiffArgs(opts))
+		out, err := gitOutputCtx(ctx, args...)
+		return dropUnmerged(out), err
+	}
+
+	var wide chan string // the widened diff, "" when it failed
+	if opts.FunctionContext {
+		wide = make(chan string, 1)
+		wctx, cancel := context.WithCancel(ctx)
+		defer cancel() // a widened diff not needed after all is not waited for
+		go func() {
+			out, err := run(wctx, "--function-context")
+			if err != nil {
+				out = ""
+			}
+			wide <- out
+		}()
+	}
+
+	plain, err := run(ctx)
 	// Filtered here too (buildResult filters every diff), so the files left
 	// out are not widened or counted.
 	plain = selectPaths(plain, opts)
@@ -47,18 +71,29 @@ func gitDiff(ctx context.Context, prefix []string, opts DiffOptions) (string, in
 	if opts.MaxDiffBytes > 0 && len(plain) >= opts.MaxDiffBytes {
 		return plain, 0, nil
 	}
-	wideArgs := make([]string, 0, len(gitDiffConfigArgs)+len(prefix)+len(diffFlags)+1+len(args))
-	wideArgs = append(wideArgs, gitDiffConfigArgs...)
-	wideArgs = append(wideArgs, prefix...)
-	wideArgs = append(wideArgs, diffFlags...)
-	wideArgs = append(wideArgs, "--function-context")
-	wideArgs = append(wideArgs, args...)
-	wide, werr := gitOutputCtx(ctx, wideArgs...)
-	if werr != nil {
+	w := <-wide
+	if w == "" {
 		return plain, 0, nil
 	}
-	merged, widened := widenSections(plain, wide, opts.MaxDiffBytes)
+	merged, widened := widenSections(plain, w, opts.MaxDiffBytes)
 	return merged, widened, nil
+}
+
+// unmergedPrefix starts the line git diff writes, between the files' diffs,
+// for a file with merge conflicts. No line inside a diff starts with it.
+const unmergedPrefix = "* Unmerged path "
+
+func dropUnmerged(diff string) string {
+	if !strings.HasPrefix(diff, unmergedPrefix) && !strings.Contains(diff, "\n"+unmergedPrefix) {
+		return diff
+	}
+	var b strings.Builder
+	for line := range strings.Lines(diff) {
+		if !strings.HasPrefix(line, unmergedPrefix) {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
 }
 
 // widenSections replaces each section of plain with the same file's section

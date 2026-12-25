@@ -2,6 +2,7 @@ package prism
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -193,7 +194,7 @@ func ProviderForModel(model string) string {
 	switch {
 	case strings.HasPrefix(model, "claude"):
 		return "anthropic"
-	case strings.HasPrefix(model, "gpt"), strings.HasPrefix(model, "o3"), strings.HasPrefix(model, "o4"):
+	case strings.HasPrefix(model, "gpt"), strings.HasPrefix(model, "chatgpt-"), strings.HasPrefix(model, "o1"), strings.HasPrefix(model, "o3"), strings.HasPrefix(model, "o4"):
 		return "openai"
 	case strings.HasPrefix(model, "gemini"):
 		return "gemini"
@@ -279,7 +280,7 @@ func diffFromOptions(ctx context.Context, opts ReviewOptions, cfg config.Config)
 	repoCtx := repoContext(ctx, opts.RepoPath)
 	switch mode {
 	case ModeRawDiff:
-		return gitctx.DiffResult{Diff: opts.Diff, Files: append([]string(nil), opts.Files...), Mode: string(ModeRawDiff)}, nil
+		return rawDiff(opts), nil
 	case ModeSnippet:
 		path := opts.SnippetPath
 		if path == "" {
@@ -305,6 +306,28 @@ func diffFromOptions(ctx context.Context, opts ReviewOptions, cfg config.Config)
 	default:
 		return gitctx.DiffResult{}, fmt.Errorf("unsupported review mode: %s", mode)
 	}
+}
+
+// rawDiff is the caller's own diff. The caller chose what is in it, so only
+// the filters and size limit they set themselves apply. Files defaults to the
+// files the diff names.
+func rawDiff(opts ReviewOptions) gitctx.DiffResult {
+	diff := gitctx.FromDiff(opts.Diff, string(ModeRawDiff), "", gitctx.DiffOptions{
+		Include:       opts.Include,
+		Exclude:       opts.Exclude,
+		MaxDiffBytes:  opts.MaxDiffBytes,
+		NoAutoExclude: true,
+	})
+	if len(opts.Files) > 0 {
+		diff.Files = nil
+		for _, f := range opts.Files {
+			if len(opts.Include) > 0 && !gitctx.MatchesAny(f, opts.Include) || gitctx.MatchesAny(f, opts.Exclude) {
+				continue
+			}
+			diff.Files = append(diff.Files, f)
+		}
+	}
+	return diff
 }
 
 func runReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config, opts ReviewOptions) (*Report, error) {
@@ -370,7 +393,7 @@ func runPerCommit(ctx context.Context, opts ReviewOptions, cfg config.Config) (*
 	// their results gathered in commit order.
 	results := review.ReviewCommits(repoCtx, commits, cfg,
 		func(ctx context.Context, c gitctx.CommitInfo) (gitctx.DiffResult, error) {
-			return gitctx.Commit(ctx, c.SHA, "", diffOpts)
+			return gitctx.CommitOwn(ctx, c, diffOpts)
 		}, nil)
 	// An authentication error first: it cancels the other commits,
 	// whose errors only say so.
@@ -379,11 +402,10 @@ func runPerCommit(ctx context.Context, opts ReviewOptions, cfg config.Config) (*
 			return nil, r.Err
 		}
 	}
-	for _, r := range results {
-		if r.Err != nil {
-			return nil, r.Err
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	var failed error // the first commit's failure
 	for _, r := range results {
 		shortSHA := r.Commit.SHA
 		if len(shortSHA) > 7 {
@@ -391,6 +413,11 @@ func runPerCommit(ctx context.Context, opts ReviewOptions, cfg config.Config) (*
 		}
 		if r.DiffErr != nil {
 			cov.Skipped = append(cov.Skipped, review.Skip{Target: shortSHA, Reason: "error getting diff: " + r.DiffErr.Error()})
+			continue
+		}
+		if r.Err != nil {
+			failed = cmp.Or(failed, r.Err)
+			cov.Skipped = append(cov.Skipped, review.Skip{Target: shortSHA, Reason: "review failed: " + r.Err.Error()})
 			continue
 		}
 		report := r.Report
@@ -408,6 +435,9 @@ func runPerCommit(ctx context.Context, opts ReviewOptions, cfg config.Config) (*
 		discarded = append(discarded, review.StampCommit(report.Discarded, shortSHA)...)
 		suppressed = append(suppressed, review.StampSuppressedCommit(report.Suppressed, shortSHA)...)
 		totalLLMMs += report.Timing.LLMMs
+	}
+	if failed != nil && reviewed == 0 {
+		return nil, failed
 	}
 	meta, _ = gitctx.GetRepoMeta(repoCtx)
 	allFindings = review.DeduplicateFindings(allFindings)

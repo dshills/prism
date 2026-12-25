@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,13 +143,70 @@ func buildOverrides() map[string]string {
 	return m
 }
 
+// loadReviewConfig is the configuration of a review, refusing what would only
+// fail once the review is done and paid for.
+func loadReviewConfig() (config.Config, error) {
+	cfg, err := config.Load(buildOverrides())
+	if err != nil {
+		return cfg, err
+	}
+	if models := splitComma(flagCompare); flagCompare != "" && len(models) < 2 {
+		return cfg, fmt.Errorf("--compare needs at least two provider:model pairs, got %q", flagCompare)
+	}
+	return cfg, checkOutPath(flagOut)
+}
+
+// checkOutPath rejects an --out that no file can be written to.
+func checkOutPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	if info, err := os.Stat(path); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("--out: %s is a directory", path)
+		}
+		if !info.Mode().IsRegular() {
+			return nil // opening a pipe would wait for its reader
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return fmt.Errorf("--out: %w", err)
+		}
+		return f.Close()
+	}
+	dir := filepath.Dir(path)
+	if info, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("--out: %w", err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("--out: %s is not a directory", dir)
+	}
+	// Only creating a file tells whether one can be created.
+	f, err := os.CreateTemp(dir, ".prism-out-*")
+	if err != nil {
+		return fmt.Errorf("--out: cannot write to %s: %w", dir, err)
+	}
+	_ = f.Close()
+	return os.Remove(f.Name())
+}
+
+// compareModelsFor is the models to compare, from --compare or the config;
+// none for a review by one model.
+func compareModelsFor(cfg config.Config) []string {
+	if flagCompare != "" {
+		return splitComma(flagCompare)
+	}
+	return cfg.Compare
+}
+
 func buildDiffOpts(cfg config.Config) gitctx.DiffOptions {
 	opts := review.DiffOptionsFromConfig(cfg)
 	if flagPaths != "" {
 		opts.Include = splitComma(flagPaths)
 	}
 	if flagExclude != "" {
-		opts.Exclude = append(opts.Exclude, splitComma(flagExclude)...)
+		// A new slice: opts.Exclude is cfg's, which commits reviewed side by
+		// side share.
+		opts.Exclude = slices.Concat(opts.Exclude, splitComma(flagExclude))
 	}
 	return opts
 }
@@ -170,25 +229,9 @@ func runReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config) {
 		fmt.Fprintln(os.Stderr, "WARNING: secret redaction is disabled")
 	}
 
-	// Determine compare models from flag or config
-	var compareModels []string
-	if flagCompare != "" {
-		compareModels = splitComma(flagCompare)
-	} else if len(cfg.Compare) > 0 {
-		compareModels = cfg.Compare
-	}
-
-	var report *review.Report
-	var err error
-
-	if len(compareModels) >= 2 {
-		report, err = runCompareMode(ctx, diff, cfg, compareModels, review.CompareOptions{})
-	} else {
-		report, err = review.Run(ctx, diff, cfg)
-	}
-
+	report, err := reviewDiff(ctx, diff, cfg)
 	if err != nil {
-		if providers.IsAuthError(err) {
+		if providers.IsConfigError(err) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitAuthError
 			return
@@ -211,6 +254,15 @@ func runReview(ctx context.Context, diff gitctx.DiffResult, cfg config.Config) {
 	}
 	rememberReport(report, cfg) // the full report, not a --only-new view
 	exitCode = finishExit(shown, cfg.FailOn, flagAllowIncomplete)
+}
+
+// reviewDiff reviews diff with the models to compare, or with the configured
+// one when there are none.
+func reviewDiff(ctx context.Context, diff gitctx.DiffResult, cfg config.Config) (*review.Report, error) {
+	if models := compareModelsFor(cfg); len(models) >= 2 {
+		return runCompareMode(ctx, diff, cfg, models, review.CompareOptions{})
+	}
+	return review.Run(ctx, diff, cfg)
 }
 
 // shortCommit is a commit SHA cut to seven characters.
@@ -325,20 +377,22 @@ func runPerCommitReview(ctx context.Context, revRange string, cfg config.Config)
 	// their results gathered in commit order.
 	results := review.ReviewCommits(ctx, commits, cfg,
 		func(ctx context.Context, c gitctx.CommitInfo) (gitctx.DiffResult, error) {
-			return gitctx.Commit(ctx, c.SHA, "", buildDiffOpts(cfg))
+			return gitctx.CommitOwn(ctx, c, buildDiffOpts(cfg))
 		},
 		func(i int) {
 			fmt.Fprintf(os.Stderr, "Reviewing commit %d/%d: %s %s\n", i+1, len(commits), shortCommit(commits[i].SHA), commits[i].Subject)
 		})
 	for _, r := range results {
-		if providers.IsAuthError(r.Err) {
+		if providers.IsConfigError(r.Err) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", r.Err)
 			exitCode = ExitAuthError
 			return
 		}
 	}
 	if ctx.Err() != nil {
-		return // context cancelled — stop immediately
+		fmt.Fprintf(os.Stderr, "Error: %v\n", ctx.Err())
+		exitCode = ExitRuntimeError
+		return
 	}
 
 	for _, r := range results {
@@ -422,7 +476,7 @@ var reviewUnstagedCmd = &cobra.Command{
 	Use:   "unstaged",
 	Short: "Review unstaged changes (working tree vs index)",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load(buildOverrides())
+		cfg, err := loadReviewConfig()
 		if err != nil {
 			return err
 		}
@@ -441,7 +495,7 @@ var reviewStagedCmd = &cobra.Command{
 	Use:   "staged",
 	Short: "Review staged changes (index vs HEAD)",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load(buildOverrides())
+		cfg, err := loadReviewConfig()
 		if err != nil {
 			return err
 		}
@@ -465,7 +519,7 @@ var reviewCommitCmd = &cobra.Command{
 	Short: "Review a specific commit",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load(buildOverrides())
+		cfg, err := loadReviewConfig()
 		if err != nil {
 			return err
 		}
@@ -490,7 +544,7 @@ var reviewRangeCmd = &cobra.Command{
 	Short: "Review a revision range (e.g., origin/main..HEAD)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load(buildOverrides())
+		cfg, err := loadReviewConfig()
 		if err != nil {
 			return err
 		}
@@ -528,7 +582,7 @@ var reviewSnippetCmd = &cobra.Command{
 	Use:   "snippet",
 	Short: "Review code from stdin",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load(buildOverrides())
+		cfg, err := loadReviewConfig()
 		if err != nil {
 			return err
 		}
@@ -571,7 +625,7 @@ var reviewCodebaseCmd = &cobra.Command{
 	Use:   "codebase",
 	Short: "Review all tracked files in the repository",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load(buildOverrides())
+		cfg, err := loadReviewConfig()
 		if err != nil {
 			return err
 		}
@@ -592,12 +646,7 @@ func runCodebaseReview(ctx context.Context, diff gitctx.DiffResult, cfg config.C
 		fmt.Fprintln(os.Stderr, "WARNING: secret redaction is disabled")
 	}
 
-	var compareModels []string
-	if flagCompare != "" {
-		compareModels = splitComma(flagCompare)
-	} else if len(cfg.Compare) > 0 {
-		compareModels = cfg.Compare
-	}
+	compareModels := compareModelsFor(cfg)
 
 	var report *review.Report
 	var err error
@@ -613,7 +662,7 @@ func runCodebaseReview(ctx context.Context, diff gitctx.DiffResult, cfg config.C
 	}
 
 	if err != nil {
-		if providers.IsAuthError(err) {
+		if providers.IsConfigError(err) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitAuthError
 			return

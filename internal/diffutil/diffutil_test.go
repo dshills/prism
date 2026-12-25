@@ -250,3 +250,29 @@ func TestGitQuotedPathsAndAmbiguousHeaders(t *testing.T) {
 		t.Errorf("PathFromSection(newline path) = %q, want %q", got, nlPath)
 	}
 }
+
+// A merge's combined diff is a section of its own: glued to the one before
+// it, it would escape the path filters and redactPaths.
+func TestSplitSections_CombinedDiff(t *testing.T) {
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n" +
+		"diff --cc secrets/f.go\nindex 1,2..0\n--- a/secrets/f.go\n+++ b/secrets/f.go\n@@@ -1,1 -1,1 +1,1 @@@\n++x\n" +
+		"diff --cc gone.go\nindex 1,2..0\n"
+	got := SplitSections(diff)
+	if len(got) != 3 {
+		t.Fatalf("%d sections, want 3", len(got))
+	}
+	if p := PathsFromSection(got[1]); len(p) != 1 || p[0] != "secrets/f.go" {
+		t.Errorf("paths = %v", p)
+	}
+	if p := PathsFromSection(got[2]); len(p) != 1 || p[0] != "gone.go" {
+		t.Errorf("paths without file headers = %v", p)
+	}
+}
+
+// diff.suppressBlankEmpty drops the space from a blank context line.
+func TestPostImageLines_BareBlankContext(t *testing.T) {
+	got := PostImageLines("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,4 @@\n a\n\n+b\n c\n\n")
+	if len(got) != 4 || got[1].Text != "" || got[1].NewLine != 2 || got[2].NewLine != 3 || got[3].NewLine != 4 {
+		t.Errorf("lines = %+v", got)
+	}
+}

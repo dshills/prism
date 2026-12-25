@@ -327,6 +327,12 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 		return nil, cov, 0, true, nil
 	}
 
+	// A baseline that cannot be read fails the review when its findings are
+	// finalized (FinalizeFindings); better before they are paid for.
+	if _, err := LoadBaseline(BaselinePath(cfg, diff.Repo.Root)); err != nil {
+		return nil, cov, 0, false, err
+	}
+
 	// Decide the chunking up front so a cache hit can report it too.
 	var chunks []Chunk
 	if opts.alwaysChunk || NeedsChunking(redactedDiff, cfg.ChunkBytes) {
@@ -478,7 +484,7 @@ func reviewChunksCached(ctx context.Context, chunks []Chunk, cfg config.Config, 
 			haveResults = true
 		}
 	}
-	skips, err := chunkFailures(ctx, chunks, run.errs, haveResults)
+	skips, err := chunkFailures(ctx, chunks, run.errs, haveResults, slices.Contains(run.fallback, true))
 	if err != nil {
 		return nil, run.llmMs, fmt.Errorf("chunked review: %w", err)
 	}

@@ -346,7 +346,7 @@ func lineOffset(section string, line int) int {
 				n, _, _ = strings.Cut(n, " ")
 				cur, _ = strconv.Atoi(n)
 			}
-		case cur > 0 && (strings.HasPrefix(l, "+") || strings.HasPrefix(l, " ")):
+		case cur > 0 && (l == "\n" || strings.HasPrefix(l, "+") || strings.HasPrefix(l, " ")):
 			if cur == line {
 				return off
 			}
