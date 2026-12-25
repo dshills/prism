@@ -34,7 +34,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 
 ## Benchmark Results
 
-`prism eval` runs from 2026-12-03 to 2026-12-11. Every model was reached through OpenRouter at its default reasoning effort and reviewed the full corpus twice: 68 reviews and 80 seeded bugs each (50 easy, 30 hard). The top 6 practical models (`google/gemini-3.8-flash`, `openai/gpt-6-luna-pro`, `reflection/beam-1.0-501b-a23b`, `anthropic/claude-opus-5.5`, `anthropic/claude-haiku-5.5`, and `openai/gpt-6.1-terra`) were re-run on `v0.10.0` (`--parallel 12`, 15-minute timeout). Rows are sorted by F1.
+`prism eval` runs from 2026-12-03 to 2026-12-21. Every model was reached through OpenRouter at its default reasoning effort and reviewed the full corpus twice: 68 reviews and 80 seeded bugs each (50 easy, 30 hard). The top 6 practical models (`google/gemini-3.8-flash`, `openai/gpt-6-luna-pro`, `reflection/beam-1.0-501b-a23b`, `anthropic/claude-opus-5.5`, `anthropic/claude-haiku-5.5`, and `openai/gpt-6.1-terra`) were re-run on `v0.10.0` (`--parallel 12`, 15-minute timeout). `anthropic/claude-sonnet-5.6`, `x-ai/grok-4.7`, `mistralai/mistral-large-4-0`, `google/gemini-helium`, and `meta/muse-spark-open` were run on 2026-12-21 with the same version and settings. Rows are sorted by F1.
 
 | Model | F1 | Bugs caught | Precision | Easy | Hard | False positives | Failed reviews | Median time | Cost per review |
 |---|---|---|---|---|---|---|---|---|---|
@@ -42,19 +42,24 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 | `openai/gpt-6-luna-pro` | 0.83 | 96% | 73% | 50/50 | 27/30 | 4 | 0/68 | 38s | $0.0034 |
 | `reflection/beam-1.0-501b-a23b` | 0.83 | 95% | 73% | 49/50 | 27/30 | 5 | 0/68 | 31s | $0.0103 |
 | `anthropic/claude-opus-5.5` | 0.75 | 100% | 60% | 50/50 | 30/30 | 1 | 0/68 | 26s | $0.0369 |
+| `anthropic/claude-sonnet-5.6` | 0.72 | 99% | 57% | 50/50 | 29/30 | 2 | 0/68 | 65s | $0.0253 |
+| `x-ai/grok-4.7` | 0.70 | 82% | 61% | 50/50 | 16/30 | 2 | 17/68 | 325s | ≥$0.1130 |
 | `anthropic/claude-fable-5.2` | 0.66 | 100% | 50% | 50/50 | 30/30 | 4 | 0/68 | 31s | $0.1975 |
 | `nvidia/nemotron-3.5-super-vl` | 0.66 | 82% | 55% | 44/50 | 22/30 | 4 | 0/68 | 39s | $0.0067 |
 | `google/gemini-4-neon` | 0.63 | 99% | 46% | 50/50 | 29/30 | 0 | 0/68 | 83s | $0.2121 |
 | `anthropic/claude-haiku-5.5` | 0.61 | 90% | 46% | 46/50 | 26/30 | 3 | 0/68 | 23s | $0.0016 |
 | `openai/gpt-6.1-terra` | 0.60 | 100% | 43% | 50/50 | 30/30 | 13 | 0/68 | 31s | $0.0085 |
 | `deepseek/deepseek-v4-pro` | 0.58 | 76% | 47% | 44/50 | 17/30 | 6 | 0/68 | 114s | $0.0120 |
+| `mistralai/mistral-large-4-0` | 0.57 | 89% | 42% | 50/50 | 21/30 | 4 | 0/68 | 128s | $0.0203 |
 | `nvidia/nemotron-3.5-lightning` | 0.54 | 56% | 51% | 32/50 | 13/30 | 7 | 0/68 | 32s | $0.0041 |
+| `google/gemini-helium` | 0.52 | 99% | 35% | 50/50 | 29/30 | 2 | 0/68 | 96s | $0.0915 |
 | `openai/gpt-6.2-sol` | 0.49 | 99% | 32% | 50/50 | 29/30 | 15 | 0/68 | 22s | $0.0180 |
 | `z-ai/glm-5.4` | 0.48 | 98% | 32% | 50/50 | 28/30 | 3 | 0/68 | 47s | $0.0607 |
 | `nvidia/nemotron-3-super-120b-a12b` | 0.48 | 45% | 51% | 29/50 | 7/30 | 1 | 23/68 | 113s | ≥$0.0057 |
 | `qwen/qwen4-max` | 0.47 | 100% | 31% | 50/50 | 30/30 | 8 | 0/68 | 76s | $0.0301 |
 | `nvidia/nemotron-3-nano-30b-a3b` | 0.44 | 42% | 45% | 28/50 | 6/30 | 3 | 0/68 | 44s | $0.0025 |
 | `deepseek/deepseek-v4.1-flash-1017` | 0.43 | 95% | 28% | 50/50 | 26/30 | 9 | 3/68 | 33s | ≥$0.0047 |
+| `meta/muse-spark-open` | 0.41 | 88% | 27% | 49/50 | 21/30 | 18 | 0/68 | 66s | $0.0135 |
 | `amazon/ergo-1.0` | 0.40 | 85% | 26% | 47/50 | 21/30 | 5 | 7/68 | 34s | ≥$0.0545 |
 | `xiaomi/mimo-v2.6-pro` | 0.40 | 94% | 25% | 49/50 | 26/30 | 7 | 3/68 | 77s | ≥$0.0087 |
 | `nvidia/nemotron-3-ultra-550b-a55b` | 0.36 | 88% | 22% | 48/50 | 22/30 | 13 | 0/68 | 19s | $0.0150 |
@@ -62,7 +67,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 
 - **Bugs caught, Easy, Hard:** seeded bugs found. A failed review counts its bugs as missed.
 - **Precision:** the share of findings on buggy changes that caught a seeded bug.
-- **False positives:** medium and high findings across the 6 reviews of correct changes.
+- **False positives:** medium and high findings across the 6 reviews of correct changes. A failed review has none to count: 3 of the 6 timed out for `x-ai/grok-4.7`.
 - **Failed reviews:** reviews that errored (including rate limits) or timed out (10-minute limit on pre-`v0.10.0` runs, 15-minute limit on `v0.10.0`).
 - **Median time:** per completed review.
 - **Cost per review:** what OpenRouter reported, divided by all 68 reviews. "≥" marks a model with failed reviews whose cost wasn't reported.
