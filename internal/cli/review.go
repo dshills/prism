@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +32,9 @@ var (
 	flagNoVerifyFindings  bool
 	flagNoAutoExclude     bool
 	flagNoFunctionContext bool
+	flagNoUntracked       bool
+	flagNoRepoRules       bool
+	flagNoRelatedCode     bool
 	flagProvider          string
 	flagModel             string
 	flagCompare           string
@@ -40,6 +44,7 @@ var (
 	flagMinSeverity       string
 	flagReasoningEffort   string
 	flagConfirmBlocking   string
+	flagConfirm           string
 	flagMaxFindings       int
 	flagRules             string
 	flagBaseline          string
@@ -59,6 +64,9 @@ func addReviewFlags(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&flagChunkBytes, "chunk-bytes", 0, "Target size in bytes of each chunk a large diff is split into for review (default 24000)")
 	cmd.Flags().BoolVar(&flagAllowIncomplete, "allow-incomplete", false, "Exit 0 even when part of the input was not reviewed (truncated diff, skipped commit or chunk)")
 	cmd.Flags().BoolVar(&flagNoFunctionContext, "no-function-context", false, "Keep plain hunks instead of widening them to their enclosing functions")
+	cmd.Flags().BoolVar(&flagNoUntracked, "no-untracked", false, "Leave out new files git does not track yet when reviewing the working tree")
+	cmd.Flags().BoolVar(&flagNoRelatedCode, "no-related-code", false, "Do not show the reviewer code from outside the change: definitions of what it uses, and users of what it alters")
+	cmd.Flags().BoolVar(&flagNoRepoRules, "no-repo-rules", false, "Do not give the reviewer the repository's own guidelines (REVIEW.md, AGENTS.md, CLAUDE.md)")
 	cmd.Flags().BoolVar(&flagNoAutoExclude, "no-auto-exclude", false, "Review lockfiles, generated code, minified assets, snapshots and deletions too")
 	cmd.Flags().BoolVar(&flagNoVerifyFindings, "no-verify-findings", false, "Report findings without checking their quoted evidence or Go compile claims against the code")
 	cmd.Flags().StringVar(&flagProvider, "provider", "", "LLM provider (anthropic, openai, gemini, ollama, wafer, openrouter)")
@@ -69,6 +77,7 @@ func addReviewFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&flagFailOn, "fail-on", "", "Fail on severity threshold (none, low, medium, high)")
 	cmd.Flags().StringVar(&flagMinSeverity, "min-severity", "", "Lowest severity to report (none, low, medium, high); the model is told not to write anything below it")
 	cmd.Flags().IntVar(&flagMaxFindings, "max-findings", 0, "Maximum number of findings")
+	cmd.Flags().StringVar(&flagConfirm, "confirm", "", "provider:model asked for a second opinion on every finding; wrong and minor ones are discarded")
 	cmd.Flags().StringVar(&flagConfirmBlocking, "confirm-blocking", "", "provider:model asked for a second opinion on each finding at or above --fail-on; refuted ones are discarded")
 	cmd.Flags().StringVar(&flagReasoningEffort, "reasoning-effort", "", "How hard a reasoning model thinks (none, minimal, low, medium, high, xhigh, max); default: the model's own")
 	cmd.Flags().StringVar(&flagRules, "rules", "", "Rules file path")
@@ -104,6 +113,9 @@ func buildOverrides() map[string]string {
 	if flagReasoningEffort != "" {
 		m["reasoningEffort"] = flagReasoningEffort
 	}
+	if flagConfirm != "" {
+		m["confirm"] = flagConfirm
+	}
 	if flagConfirmBlocking != "" {
 		m["confirmBlocking"] = flagConfirmBlocking
 	}
@@ -124,6 +136,15 @@ func buildOverrides() map[string]string {
 	}
 	if flagNoAutoExclude {
 		m["autoExclude"] = "false"
+	}
+	if flagNoRelatedCode {
+		m["relatedCode"] = "false"
+	}
+	if flagNoRepoRules {
+		m["repoRules"] = "false"
+	}
+	if flagNoUntracked {
+		m["untracked"] = "false"
 	}
 	if flagNoFunctionContext {
 		m["functionContext"] = "false"
@@ -474,9 +495,13 @@ var reviewCmd = &cobra.Command{
 
 var reviewUnstagedCmd = &cobra.Command{
 	Use:   "unstaged",
-	Short: "Review unstaged changes (working tree vs index)",
+	Short: "Review unstaged changes (working tree vs index), new files included",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadReviewConfig()
+		if err != nil {
+			return err
+		}
+		intent, err := intentFor(cmd, "unstaged", "")
 		if err != nil {
 			return err
 		}
@@ -486,6 +511,7 @@ var reviewUnstagedCmd = &cobra.Command{
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -499,12 +525,17 @@ var reviewStagedCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		intent, err := intentFor(cmd, "staged", "")
+		if err != nil {
+			return err
+		}
 		diff, err := gitctx.Staged(cmd.Context(), buildDiffOpts(cfg))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -523,12 +554,17 @@ var reviewCommitCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		intent, err := intentFor(cmd, "commit", args[0])
+		if err != nil {
+			return err
+		}
 		diff, err := gitctx.Commit(cmd.Context(), args[0], flagParent, buildDiffOpts(cfg))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -555,17 +591,25 @@ var reviewRangeCmd = &cobra.Command{
 			return nil
 		}
 
+		if flagPerCommit && flagIntent != "" {
+			return errors.New("--intent checks a whole change, so it does not go with --per-commit")
+		}
 		if flagPerCommit {
 			runPerCommitReview(cmd.Context(), args[0], cfg)
 			return nil
 		}
 
+		intent, err := intentFor(cmd, "range", args[0])
+		if err != nil {
+			return err
+		}
 		diff, err := gitctx.Range(cmd.Context(), args[0], flagMergeBase, buildDiffOpts(cfg))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -587,6 +631,13 @@ var reviewSnippetCmd = &cobra.Command{
 			return err
 		}
 
+		if flagIntent == intentStdin {
+			return errors.New("--intent - does not apply here: stdin is the snippet")
+		}
+		intent, err := intentFor(cmd, "snippet", "")
+		if err != nil {
+			return err
+		}
 		content, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error reading stdin: %v\n", err)
@@ -616,6 +667,7 @@ var reviewSnippetCmd = &cobra.Command{
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -707,6 +759,13 @@ func init() {
 	} {
 		addReviewFlags(cmd)
 	}
+
+	// What was asked for: every mode that reviews a change
+	addIntentFlag(reviewUnstagedCmd, "")
+	addIntentFlag(reviewStagedCmd, "")
+	addIntentFlag(reviewCommitCmd, `, or "commits" for the commit's message`)
+	addIntentFlag(reviewRangeCmd, `, or "commits" for the commits' messages`)
+	addIntentFlag(reviewSnippetCmd, " (not -)")
 
 	// Codebase-specific flags
 	reviewCodebaseCmd.Flags().IntVar(&flagMaxFindingsPerFile, "max-findings-per-file", 10, "Maximum findings per file")

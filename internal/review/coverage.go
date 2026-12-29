@@ -3,6 +3,7 @@ package review
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/dshills/prism/internal/gitctx"
@@ -39,6 +40,8 @@ type Coverage struct {
 	// WidenedFiles counts the files whose hunks were widened to their
 	// enclosing function (functionContext).
 	WidenedFiles int `json:"widenedFiles,omitempty"`
+	// UntrackedFiles counts the reviewed files that git does not track yet.
+	UntrackedFiles int `json:"untrackedFiles,omitempty"`
 	// Splits counts parts halved and reviewed again because a model's
 	// response was cut off at its output limit.
 	Splits int `json:"splits,omitempty"`
@@ -52,12 +55,20 @@ type Coverage struct {
 	// Fallback is set when the configured provider failed and a fallback
 	// provider reviewed instead (all or part of the input).
 	Fallback *FallbackUse `json:"fallback,omitempty"`
-	// Confirm records the second-opinion check of blocking findings
-	// (confirmBlocking), when one ran.
-	Confirm        *ConfirmUse `json:"confirm,omitempty"`
-	TruncatedBytes int         `json:"truncatedBytes"`
-	Skipped        []Skip      `json:"skipped"`
-	Complete       bool        `json:"complete"`
+	// Confirm records the second-opinion check of findings, when one ran.
+	Confirm *ConfirmUse `json:"confirm,omitempty"`
+	// RelatedExcerpts counts the pieces of code from outside the change that
+	// the reviewer was shown (relatedCode).
+	RelatedExcerpts int `json:"relatedExcerpts,omitempty"`
+	// Guidelines are the files with the repository's own rules that the
+	// reviewer was given.
+	Guidelines []string `json:"guidelines,omitempty"`
+	// Intent records the check of the change against what was asked for,
+	// when one was made.
+	Intent         *IntentUse `json:"intent,omitempty"`
+	TruncatedBytes int        `json:"truncatedBytes"`
+	Skipped        []Skip     `json:"skipped"`
+	Complete       bool       `json:"complete"`
 }
 
 // FallbackUse records that a fallback provider reviewed, and why.
@@ -125,12 +136,19 @@ func (c *Coverage) Add(o Coverage, first bool) {
 	c.Splits += o.Splits
 	c.Salvaged += o.Salvaged
 	c.WidenedFiles += o.WidenedFiles
+	c.UntrackedFiles += o.UntrackedFiles
+	c.RelatedExcerpts += o.RelatedExcerpts
 	c.Tokens = mergeTokens(c.Tokens, o.Tokens)
 	c.Excluded = append(c.Excluded, o.Excluded...)
 	if c.Fallback == nil {
 		c.Fallback = o.Fallback
 	}
 	c.Confirm = c.Confirm.plus(o.Confirm)
+	for _, g := range o.Guidelines {
+		if !slices.Contains(c.Guidelines, g) {
+			c.Guidelines = append(c.Guidelines, g)
+		}
+	}
 	c.TruncatedBytes += o.TruncatedBytes
 	c.Skipped = append(c.Skipped, o.Skipped...)
 	if first {
@@ -235,6 +253,41 @@ func (c Coverage) IncompleteLine() string {
 		parts = append(parts, s.Target+": "+s.Reason)
 	}
 	return "INCOMPLETE: not everything was reviewed — " + strings.Join(parts, "; ")
+}
+
+// GuidelinesLine names the repository's guidelines that the reviewer was
+// given, or is empty when there were none.
+func (c Coverage) GuidelinesLine() string {
+	if len(c.Guidelines) == 0 {
+		return ""
+	}
+	return "Repository guidelines applied: " + strings.Join(c.Guidelines, ", ")
+}
+
+// ConfirmLine says what became of the second-opinion check, or is empty when
+// there was none.
+func (c Coverage) ConfirmLine() string {
+	u := c.Confirm
+	if u == nil {
+		return ""
+	}
+	line := fmt.Sprintf("Second opinion by %s/%s: %d checked, %d refuted", u.Reviewer.Provider, u.Reviewer.Model, u.Checked, u.Refuted)
+	if u.Failed > 0 {
+		line += fmt.Sprintf(", %d failed", u.Failed)
+	}
+	if u.Unchecked > 0 {
+		line += fmt.Sprintf(", %d not checked", u.Unchecked)
+	}
+	return line
+}
+
+// IntentLine says that the change was checked against what was asked for, or
+// is empty when it was not.
+func (c Coverage) IntentLine() string {
+	if c.Intent == nil {
+		return ""
+	}
+	return fmt.Sprintf("Checked against what was asked: %d not met, %d not asked for", c.Intent.Unmet, c.Intent.Unrequested)
 }
 
 func reviewerLabel(rs []Reviewer) string {

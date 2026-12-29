@@ -36,6 +36,12 @@ Prism is run by AI coding agents (Claude Code, Codex), not by people at a termin
 | 23 | Trim repeated per-chunk prompt overhead | Tokens | Low | **Done** |
 | 24 | Confidence calibration | Accuracy | Low | **Done** |
 | 25 | `prism github post-comments` | Workflow | Low | **Done** |
+| 26 | Review new (untracked) files | Accuracy | High | **Done** |
+| 27 | Agent hooks for Claude Code and Codex | Workflow | High | **Done** |
+| 28 | Check the change against what was asked | Accuracy | High | **Done** |
+| 29 | Second opinion on every finding | Accuracy | High | **Done** |
+| 30 | Review by the repository's own guidelines | Accuracy | High | **Done** |
+| 31 | Related code from outside the diff | Accuracy | High | **Done** |
 | — | Per-file incremental cache invalidation | Speed, Tokens | — | **Done** (f844f11) |
 
 ---
@@ -514,6 +520,46 @@ The glob matching already exists in `diffutil`. For each chunk, the prompt build
 **Problem:** `prism github <pr>` fetches, reviews and posts in one step. An agent can't check the findings and drop false positives before they appear on the PR.
 
 **Solution:** Add `prism github post-comments --pr 42 --report prism.json` (or `--sarif`). It reads an existing report and posts it as a GitHub PR review. The agent can then review with `prism github <pr> --dry-run --format json`, filter the findings, and post only the ones it confirmed. The posting logic already exists in `github.go`.
+
+---
+
+## December 2026: keeping up with coding agents
+
+### 26. Review new (untracked) files (DONE)
+
+**Problem:** agents mostly add files, and `git diff` doesn't show files git doesn't track, so `prism review unstaged` passed them unread.
+
+**Status:** Done. On by default (`untracked`), with the same filters, redaction and limits as the diff.
+
+### 27. Agent hooks for Claude Code and Codex (DONE)
+
+**Problem:** an agent runs prism only when it remembers to.
+
+**Status:** Done. `prism hook install --agent claude|codex` reviews what a session changed when the agent stops, and hands blocking findings back to it. Tested with recorded events, not yet in a live session.
+
+### 28. Check the change against what was asked (DONE)
+
+**Problem:** a review of the diff alone can't say that half the request is missing, or that something nobody asked for came along.
+
+**Status:** Done. `--intent FILE|-|commits|pr`, and the hook uses the session's prompts. An unmet requirement has no location, which GitHub code scanning doesn't accept in a SARIF upload.
+
+### 29. Second opinion on every finding (DONE)
+
+**Problem:** #21 checks only blocking findings, and nothing measured whether a checker helps.
+
+**Status:** Done. `--confirm provider:model`, and `prism eval` scores a reviewer and checker pair against the same reviews without the checker. Asking only whether findings were correct refuted 1 of 327, since the extra ones are mostly true but not worth fixing. The check now drops those too: 38 of 356, precision up 4 to 6 points for the two models tried (docs/eval.md).
+
+### 30. Review by the repository's own guidelines (DONE)
+
+**Problem:** a repository already says how its code should look, in `REVIEW.md`, `AGENTS.md` or `CLAUDE.md`, and prism ignored it.
+
+**Status:** Done. Read from before the change, so a change can't rewrite the rules it is reviewed by.
+
+### 31. Related code from outside the diff (DONE)
+
+**Problem:** a wrong unit, a lock taken twice or a broken caller can't be seen in the diff.
+
+**Status:** Done. On by default (`--no-related-code` turns it off), with six `context` eval cases that need it. Measured on 2026-12-29: context bugs caught went from 10 of 40 to 40 of 40 across two models, with the rest of the corpus about level (docs/eval.md).
 
 ---
 

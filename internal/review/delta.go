@@ -44,6 +44,9 @@ type DeltaSummary struct {
 type PriorReview struct {
 	Findings []Finding
 	Accepted []Finding
+	// Request identifies what the change was checked against (IntentUse); ""
+	// when it was not.
+	Request string
 }
 
 // ReadPriorReview reads an earlier review from a prism JSON report or a SARIF
@@ -71,7 +74,7 @@ func ReadPriorReview(data []byte) (*PriorReview, error) {
 		if r.Delta != nil && r.Delta.OnlyNew {
 			return nil, errOnlyNewBaseline
 		}
-		prior := &PriorReview{Findings: r.Findings}
+		prior := &PriorReview{Findings: r.Findings, Request: r.Coverage.Intent.request()}
 		for _, s := range r.Suppressed {
 			prior.Accepted = append(prior.Accepted, s.Finding)
 		}
@@ -126,7 +129,10 @@ func readSARIF(data []byte) (prior *PriorReview, onlyNew bool, err error) {
 	var log struct {
 		Runs []struct {
 			Properties struct {
-				Delta *DeltaSummary `json:"delta"`
+				Delta    *DeltaSummary `json:"delta"`
+				Coverage struct {
+					Intent *IntentUse `json:"intent"`
+				} `json:"coverage"`
 			} `json:"properties"`
 			Tool struct {
 				Driver struct {
@@ -174,6 +180,9 @@ func readSARIF(data []byte) (prior *PriorReview, onlyNew bool, err error) {
 		fromPrism = true
 		if d := run.Properties.Delta; d != nil && d.OnlyNew {
 			onlyNew = true
+		}
+		if id := run.Properties.Coverage.Intent.request(); id != "" {
+			prior.Request = id
 		}
 		type rule struct{ name, title string }
 		rules := map[string]rule{}
@@ -277,7 +286,12 @@ func ApplyDelta(report *Report, prior *PriorReview, since string, reviewed []str
 		if present[f.ID] {
 			continue
 		}
-		if delta.Incomplete || (inScope != nil && !inScope[findingPath(f)]) {
+		covered := inScope == nil || inScope[findingPath(f)]
+		if f.Category == CategoryIntent {
+			// Checked against the same request this time too.
+			covered = prior.Request != "" && report.Coverage.Intent.request() == prior.Request
+		}
+		if delta.Incomplete || !covered {
 			delta.OutOfScope++
 			continue
 		}

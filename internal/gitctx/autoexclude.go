@@ -377,69 +377,73 @@ func workingTreeHeads(root string) headReader {
 // revisionHeads reads heads from rev ("" for the index) with one
 // `git cat-file --batch` for all paths.
 func revisionHeads(ctx context.Context, root, rev string) headReader {
-	return func(paths []string) map[string]string {
-		out := make(map[string]string, len(paths))
-		// The batch protocol is one request per line, so a path with a line
-		// break in it would shift every later answer onto the wrong file:
-		// such paths are not asked for (their files are kept for review).
-		asked := paths[:0:0]
-		var in bytes.Buffer
-		for _, p := range paths {
-			if strings.ContainsAny(p, "\r\n") {
-				continue
-			}
-			asked = append(asked, p)
-			fmt.Fprintf(&in, "%s:%s\n", rev, p)
+	return func(paths []string) map[string]string { return readBlobs(ctx, root, rev, paths, headBytes) }
+}
+
+// readBlobs reads up to limit bytes of each path's file at rev ("" for the
+// index). A path rev does not have is left out.
+func readBlobs(ctx context.Context, root, rev string, paths []string, limit int64) map[string]string {
+	out := make(map[string]string, len(paths))
+	// The batch protocol is one request per line, so a path with a line
+	// break in it would shift every later answer onto the wrong file:
+	// such paths are not asked for (their files are kept for review).
+	asked := paths[:0:0]
+	var in bytes.Buffer
+	for _, p := range paths {
+		if strings.ContainsAny(p, "\r\n") {
+			continue
 		}
-		paths = asked
-		cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
-		cmd.Dir = root
-		applyRepo(ctx, cmd)
-		cmd.Stdin = &in
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return out
-		}
-		if err := cmd.Start(); err != nil {
-			return out
-		}
-		// Stream the output: keep headBytes of each object and discard the
-		// rest as it arrives, so a large file never sits in memory whole.
-		r := bufio.NewReader(stdout)
-		for _, p := range paths {
-			header, err := r.ReadString('\n')
-			if err != nil {
-				break
-			}
-			// "<request> missing" or "<request> ambiguous" has no content
-			// (and the request, echoed, may itself contain spaces).
-			if strings.HasSuffix(header, " missing\n") || strings.HasSuffix(header, " ambiguous\n") {
-				continue
-			}
-			fields := strings.Fields(header) // "<sha> <type> <size>"
-			if len(fields) != 3 {
-				break // unknown framing: stop rather than misread later answers
-			}
-			size, err := strconv.ParseInt(fields[2], 10, 64)
-			if err != nil {
-				break
-			}
-			head := make([]byte, min(size, headBytes))
-			if _, err := io.ReadFull(r, head); err != nil {
-				break
-			}
-			// The rest of the object, and its trailing newline.
-			if _, err := io.CopyN(io.Discard, r, size-int64(len(head))+1); err != nil {
-				break
-			}
-			if fields[1] == "blob" {
-				out[p] = string(head)
-			}
-		}
-		_, _ = io.Copy(io.Discard, r) // let git finish writing before Wait
-		_ = cmd.Wait()
+		asked = append(asked, p)
+		fmt.Fprintf(&in, "%s:%s\n", rev, p)
+	}
+	paths = asked
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
+	cmd.Dir = root
+	applyRepo(ctx, cmd)
+	cmd.Stdin = &in
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
 		return out
 	}
+	if err := cmd.Start(); err != nil {
+		return out
+	}
+	// Stream the output: keep limit bytes of each object and discard the
+	// rest as it arrives, so a large file never sits in memory whole.
+	r := bufio.NewReader(stdout)
+	for _, p := range paths {
+		header, err := r.ReadString('\n')
+		if err != nil {
+			break
+		}
+		// "<request> missing" or "<request> ambiguous" has no content
+		// (and the request, echoed, may itself contain spaces).
+		if strings.HasSuffix(header, " missing\n") || strings.HasSuffix(header, " ambiguous\n") {
+			continue
+		}
+		fields := strings.Fields(header) // "<sha> <type> <size>"
+		if len(fields) != 3 {
+			break // unknown framing: stop rather than misread later answers
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil {
+			break
+		}
+		head := make([]byte, min(size, limit))
+		if _, err := io.ReadFull(r, head); err != nil {
+			break
+		}
+		// The rest of the object, and its trailing newline.
+		if _, err := io.CopyN(io.Discard, r, size-int64(len(head))+1); err != nil {
+			break
+		}
+		if fields[1] == "blob" {
+			out[p] = string(head)
+		}
+	}
+	_, _ = io.Copy(io.Discard, r) // let git finish writing before Wait
+	_ = cmd.Wait()
+	return out
 }
 
 // headsFor is how to read the heads of the files a diff in mode shows: the

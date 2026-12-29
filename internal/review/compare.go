@@ -145,11 +145,13 @@ func compareCoverage(diff gitctx.DiffResult, reviewers []Reviewer, results []com
 	c := NewCoverage(reviewers, len(diff.Files), diff.ReviewedBytes(), diff.TruncatedBytes)
 	c.Excluded = diff.Excluded
 	c.WidenedFiles = diff.WidenedFiles
+	c.UntrackedFiles = diff.UntrackedFiles
 	for _, r := range results {
 		// Every model was sent the same input, which redactPaths can make
 		// smaller than the diff.
 		if len(r.cov.Reviewer) > 0 {
 			c.Files, c.Bytes, c.Excluded = r.cov.Files, r.cov.Bytes, r.cov.Excluded
+			c.Guidelines, c.RelatedExcerpts = r.cov.Guidelines, r.cov.RelatedExcerpts
 			break
 		}
 	}

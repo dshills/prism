@@ -31,13 +31,16 @@ type Config struct {
 	// ConfirmBlocking is a "provider:model" asked for a second opinion on
 	// each finding at or above failOn; the ones it refutes are discarded.
 	// Empty: no check.
-	ConfirmBlocking string   `json:"confirmBlocking,omitempty"`
-	MaxFindings     int      `json:"maxFindings"`
-	ContextLines    int      `json:"contextLines"`
-	Include         []string `json:"include"`
-	Exclude         []string `json:"exclude"`
-	MaxDiffBytes    int      `json:"maxDiffBytes"`
-	ChunkBytes      int      `json:"chunkBytes,omitempty"`
+	ConfirmBlocking string `json:"confirmBlocking,omitempty"`
+	// Confirm is a "provider:model" asked for a second opinion on every
+	// finding, whatever its severity. It takes the place of ConfirmBlocking.
+	Confirm      string   `json:"confirm,omitempty"`
+	MaxFindings  int      `json:"maxFindings"`
+	ContextLines int      `json:"contextLines"`
+	Include      []string `json:"include"`
+	Exclude      []string `json:"exclude"`
+	MaxDiffBytes int      `json:"maxDiffBytes"`
+	ChunkBytes   int      `json:"chunkBytes,omitempty"`
 	// VerifyFindings checks findings against the code before reporting them
 	// (evidence and Go compile claims). nil means the default, true; a pointer
 	// so an explicit false in a config file is distinguishable from unset.
@@ -48,10 +51,22 @@ type Config struct {
 	AutoExclude *bool `json:"autoExclude,omitempty"`
 	// FunctionContext widens each hunk to its whole enclosing function, file
 	// by file within a growth limit. nil means the default, true.
-	FunctionContext *bool  `json:"functionContext,omitempty"`
-	MaxConcurrency  int    `json:"maxConcurrency,omitempty"`
-	RateLimitRPM    int    `json:"rateLimitRpm,omitempty"`
-	RulesFile       string `json:"rulesFile,omitempty"`
+	FunctionContext *bool `json:"functionContext,omitempty"`
+	// Untracked reviews the files git does not track (and does not ignore)
+	// along with the working tree's other changes. nil means the default,
+	// true.
+	Untracked *bool `json:"untracked,omitempty"`
+	// RepoRules gives the reviewer the repository's own guidelines
+	// (REVIEW.md, and the parts of AGENTS.md and CLAUDE.md on how code
+	// should be), as they were before the change. nil means true.
+	RepoRules *bool `json:"repoRules,omitempty"`
+	// RelatedCode shows the reviewer code from outside the change: the
+	// definitions of what it uses, and the users of what it alters. nil means
+	// true.
+	RelatedCode    *bool  `json:"relatedCode,omitempty"`
+	MaxConcurrency int    `json:"maxConcurrency,omitempty"`
+	RateLimitRPM   int    `json:"rateLimitRpm,omitempty"`
+	RulesFile      string `json:"rulesFile,omitempty"`
 	// BaselineFile is the baseline of accepted findings, relative to the
 	// repository root unless absolute. Empty means .prism-baseline.json;
 	// "none" turns the baseline off.
@@ -206,6 +221,9 @@ func Load(overrides map[string]string) (Config, error) {
 	if err := CheckEffort(cfg.ReasoningEffort); err != nil {
 		return Config{}, err
 	}
+	if err := checkModelSpec("confirm", cfg.Confirm); err != nil {
+		return Config{}, err
+	}
 	if err := checkModelSpec("confirmBlocking", cfg.ConfirmBlocking); err != nil {
 		return Config{}, err
 	}
@@ -280,6 +298,9 @@ func mergeFile(dst *Config, src Config) {
 	if src.ReasoningEffort != "" {
 		dst.ReasoningEffort = src.ReasoningEffort
 	}
+	if src.Confirm != "" {
+		dst.Confirm = src.Confirm
+	}
 	if src.ConfirmBlocking != "" {
 		dst.ConfirmBlocking = src.ConfirmBlocking
 	}
@@ -312,6 +333,16 @@ func mergeFile(dst *Config, src Config) {
 	if src.FunctionContext != nil {
 		v := *src.FunctionContext
 		dst.FunctionContext = &v
+	}
+	if src.RelatedCode != nil {
+		dst.RelatedCode = Bool(*src.RelatedCode)
+	}
+	if src.RepoRules != nil {
+		dst.RepoRules = Bool(*src.RepoRules)
+	}
+	if src.Untracked != nil {
+		v := *src.Untracked
+		dst.Untracked = &v
 	}
 	if src.MaxConcurrency > 0 {
 		dst.MaxConcurrency = src.MaxConcurrency
@@ -369,6 +400,9 @@ func mergeEnv(cfg *Config) error {
 	if v := os.Getenv("PRISM_REASONING_EFFORT"); v != "" {
 		cfg.ReasoningEffort = v
 	}
+	if v := os.Getenv("PRISM_CONFIRM"); v != "" {
+		cfg.Confirm = v
+	}
 	if v := os.Getenv("PRISM_CONFIRM_BLOCKING"); v != "" {
 		cfg.ConfirmBlocking = v
 	}
@@ -405,6 +439,27 @@ func mergeEnv(cfg *Config) error {
 			return fmt.Errorf("PRISM_FUNCTION_CONTEXT must be true or false, got %q", v)
 		}
 		cfg.FunctionContext = &b
+	}
+	if v := os.Getenv("PRISM_UNTRACKED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("PRISM_UNTRACKED must be true or false, got %q", v)
+		}
+		cfg.Untracked = &b
+	}
+	if v := os.Getenv("PRISM_RELATED_CODE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("PRISM_RELATED_CODE must be true or false, got %q", v)
+		}
+		cfg.RelatedCode = &b
+	}
+	if v := os.Getenv("PRISM_REPO_RULES"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("PRISM_REPO_RULES must be true or false, got %q", v)
+		}
+		cfg.RepoRules = &b
 	}
 	if v := os.Getenv("PRISM_AUTO_EXCLUDE"); v != "" {
 		b, err := strconv.ParseBool(v)
@@ -459,6 +514,9 @@ func mergeOverrides(cfg *Config, overrides map[string]string) {
 	if v, ok := overrides["reasoningEffort"]; ok && v != "" {
 		cfg.ReasoningEffort = v
 	}
+	if v, ok := overrides["confirm"]; ok && v != "" {
+		cfg.Confirm = v
+	}
 	if v, ok := overrides["confirmBlocking"]; ok && v != "" {
 		cfg.ConfirmBlocking = v
 	}
@@ -480,6 +538,21 @@ func mergeOverrides(cfg *Config, overrides map[string]string) {
 	if v, ok := overrides["functionContext"]; ok && v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			cfg.FunctionContext = &b
+		}
+	}
+	if v, ok := overrides["untracked"]; ok && v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.Untracked = &b
+		}
+	}
+	if v, ok := overrides["relatedCode"]; ok && v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.RelatedCode = &b
+		}
+	}
+	if v, ok := overrides["repoRules"]; ok && v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.RepoRules = &b
 		}
 	}
 	if v, ok := overrides["autoExclude"]; ok && v != "" {
@@ -533,6 +606,11 @@ func SetField(cfg *Config, key, value string) error {
 			return err
 		}
 		cfg.MinSeverity = value
+	case "confirm":
+		if err := checkModelSpec("confirm", value); err != nil {
+			return err
+		}
+		cfg.Confirm = value
 	case "confirmBlocking":
 		if err := checkModelSpec("confirmBlocking", value); err != nil {
 			return err
@@ -567,6 +645,24 @@ func SetField(cfg *Config, key, value string) error {
 			return fmt.Errorf("functionContext must be true or false: %w", err)
 		}
 		cfg.FunctionContext = &b
+	case "untracked":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("untracked must be true or false: %w", err)
+		}
+		cfg.Untracked = &b
+	case "relatedCode":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("relatedCode must be true or false: %w", err)
+		}
+		cfg.RelatedCode = &b
+	case "repoRules":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("repoRules must be true or false: %w", err)
+		}
+		cfg.RepoRules = &b
 	case "autoExclude":
 		b, err := strconv.ParseBool(value)
 		if err != nil {
@@ -607,6 +703,24 @@ func (c Config) ShouldVerifyFindings() bool {
 // enclosing functions; true unless explicitly turned off.
 func (c Config) ShouldFunctionContext() bool {
 	return c.FunctionContext == nil || *c.FunctionContext
+}
+
+// ShouldUntracked reports whether files git does not track yet are reviewed
+// with the working tree; true unless explicitly turned off.
+func (c Config) ShouldUntracked() bool {
+	return c.Untracked == nil || *c.Untracked
+}
+
+// ShouldRelatedCode reports whether the reviewer is shown code from outside
+// the change that it uses, or that uses it (default true).
+func (c Config) ShouldRelatedCode() bool {
+	return c.RelatedCode == nil || *c.RelatedCode
+}
+
+// ShouldRepoRules reports whether the reviewer is given the repository's own
+// guidelines; true unless explicitly turned off.
+func (c Config) ShouldRepoRules() bool {
+	return c.RepoRules == nil || *c.RepoRules
 }
 
 // ShouldAutoExclude reports whether files not worth reviewing are left out;

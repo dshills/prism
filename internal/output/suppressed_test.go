@@ -164,3 +164,17 @@ func TestTextWriter_Delta(t *testing.T) {
 		}
 	}
 }
+
+// Both report formats say what the change was checked against.
+func TestPriorReview_Request(t *testing.T) {
+	r := &review.Report{Tool: "prism", Coverage: review.Coverage{Intent: &review.IntentUse{Request: "abc"}}}
+	for _, w := range []Writer{&JSONWriter{}, &SARIFWriter{}} {
+		var b bytes.Buffer
+		if err := w.Write(&b, r); err != nil {
+			t.Fatal(err)
+		}
+		if prior, err := review.ReadPriorReview(b.Bytes()); err != nil || prior.Request != "abc" {
+			t.Errorf("%T: %+v, %v", w, prior, err)
+		}
+	}
+}

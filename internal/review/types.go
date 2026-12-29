@@ -43,6 +43,10 @@ const (
 	CategoryMaintainability Category = "maintainability"
 	CategoryTesting         Category = "testing"
 	CategoryDocs            Category = "docs"
+	// CategoryIntent is a difference between the change and what was asked
+	// for (checkIntent). Reviews do not report it, so it is not among
+	// knownCategories.
+	CategoryIntent Category = "intent"
 )
 
 // Fix replaces Before, copied verbatim from the file, with After.
@@ -177,6 +181,9 @@ type Report struct {
 type Discard struct {
 	Finding Finding `json:"finding"`
 	Reason  string  `json:"reason"`
+	// Refuted is set when a second model refuted the finding (confirm,
+	// confirmBlocking), rather than a check against the code.
+	Refuted bool `json:"refuted,omitempty"`
 }
 
 // ComputeSummary calculates the summary from findings.

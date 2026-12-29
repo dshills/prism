@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -66,6 +67,7 @@ type ReviewOptions struct {
 	MinSeverity        string
 	ReasoningEffort    string
 	ConfirmBlocking    string
+	Confirm            string
 	MaxFindings        int
 	MaxFindingsPerFile int
 	ContextLines       int
@@ -73,11 +75,25 @@ type ReviewOptions struct {
 	Exclude            []string
 	MaxDiffBytes       int
 	RulesFile          string
-	CacheEnabled       *bool
-	CacheDir           string
-	CacheTTLSeconds    int
-	RedactSecrets      *bool
-	RedactPaths        []string
+	// Intent is what was asked for (a spec, a plan, an issue). When set, the
+	// change is also checked against it. It needs a change to check: not
+	// ModeCodebase, nor PerCommit.
+	Intent string
+	// Untracked reviews files git does not track yet with the working tree's
+	// other changes; nil means true.
+	Untracked *bool
+	// RepoRules gives the reviewer the repository's own guidelines
+	// (REVIEW.md, AGENTS.md, CLAUDE.md); nil means true.
+	RepoRules *bool
+	// RelatedCode shows the reviewer code from outside the change: the
+	// definitions of what it uses, and the users of what it alters. nil means
+	// true.
+	RelatedCode     *bool
+	CacheEnabled    *bool
+	CacheDir        string
+	CacheTTLSeconds int
+	RedactSecrets   *bool
+	RedactPaths     []string
 }
 
 type ReviewResult struct {
@@ -108,6 +124,9 @@ func DefaultReviewOptions() ReviewOptions {
 
 func Review(ctx context.Context, opts ReviewOptions) (*ReviewResult, error) {
 	cfg := configFromOptions(opts)
+	if opts.Intent != "" && (opts.Mode == ModeCodebase || opts.PerCommit) {
+		return nil, errors.New("intent needs one change to check: it does not go with ModeCodebase or PerCommit")
+	}
 	if opts.Mode == ModeRange && opts.PerCommit {
 		report, err := runPerCommit(ctx, opts, cfg)
 		if err != nil {
@@ -119,6 +138,7 @@ func Review(ctx context.Context, opts ReviewOptions) (*ReviewResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	diff.Intent = opts.Intent
 	report, err := runReview(ctx, diff, cfg, opts)
 	if err != nil {
 		return nil, err
@@ -232,6 +252,9 @@ func configFromOptions(opts ReviewOptions) config.Config {
 	if opts.ReasoningEffort != "" {
 		cfg.ReasoningEffort = opts.ReasoningEffort
 	}
+	if opts.Confirm != "" {
+		cfg.Confirm = opts.Confirm
+	}
 	if opts.ConfirmBlocking != "" {
 		cfg.ConfirmBlocking = opts.ConfirmBlocking
 	}
@@ -252,6 +275,15 @@ func configFromOptions(opts ReviewOptions) config.Config {
 	}
 	if opts.RulesFile != "" {
 		cfg.RulesFile = opts.RulesFile
+	}
+	if opts.Untracked != nil {
+		cfg.Untracked = config.Bool(*opts.Untracked)
+	}
+	if opts.RelatedCode != nil {
+		cfg.RelatedCode = config.Bool(*opts.RelatedCode)
+	}
+	if opts.RepoRules != nil {
+		cfg.RepoRules = config.Bool(*opts.RepoRules)
 	}
 	if opts.CacheEnabled != nil {
 		cfg.Cache.Enabled = config.Bool(*opts.CacheEnabled)

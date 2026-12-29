@@ -6,10 +6,10 @@ Back to [README](../README.md).
 
 | Command | Description |
 |---------|-------------|
-| `prism review unstaged` | Review working tree changes |
+| `prism review unstaged` | Review working tree changes, including new files git does not track yet |
 | `prism review staged` | Review staged changes |
 | `prism review commit <sha>` | Review a specific commit |
-| `prism review range <A..B>` | Review a revision range |
+| `prism review range <A..B>` | Review a revision range. A lone revision is compared with the working tree, so `prism review range HEAD` reviews everything not yet committed |
 | `prism review snippet` | Review code from stdin |
 | `prism review codebase` | Review all tracked files in the repository |
 | `prism config init` | Create default config file |
@@ -30,6 +30,7 @@ Back to [README](../README.md).
 | `prism eval` | Compare models on the built-in corpus of seeded bugs (`--models`, `--efforts`, `--runs`, `--dry-run`, `--list-cases`); see [Choosing a Model](eval.md) |
 | `prism hook install` | Install git pre-commit hook, where git looks for it (`core.hooksPath` included; `--fail-on`, `--format`, `--max-findings`) |
 | `prism hook uninstall` | Remove git pre-commit hook |
+| `prism hook install --agent claude\|codex` | Review each change when the coding agent finishes (`--scope`, `--fail-on`); `hook uninstall --agent` removes it. See [Coding Agent Hooks](#coding-agent-hooks) |
 | `prism version` | Print version |
 
 ## Review Flags
@@ -48,7 +49,9 @@ All review subcommands (and `prism github`) accept these flags:
 | `--out` | Output file path. Checked before the review starts, so a path that can't be written to costs nothing | stdout |
 | `--fail-on` | Fail threshold (`none`, `low`, `medium`, `high`) | `none` |
 | `--min-severity` | Lowest severity to report (`none`, `low`, `medium`, `high`). The model is told not to write anything below it, which saves output tokens, and anything below it is dropped. Agents usually set it to their `--fail-on` | `none` |
+| `--confirm` | `provider:model` asked for a second opinion on every finding, up to 50 a review, most severe first. It drops the findings that are wrong, and also those that are true but not worth fixing, such as a nil argument nobody passes. Otherwise like `--confirm-blocking`, whose place it takes. `prism eval --confirm` measures what a checker removes and what it costs | |
 | `--confirm-blocking` | `provider:model` asked for a second opinion on each finding at or above `--fail-on`. Refuted findings move to `discarded` with the checker's reason, and a failed check keeps its finding. Up to 20 checks a review, verdicts cached; `coverage.confirm` reports them | |
+| `--intent` | Also check the change against what was asked for: a file, `-` for stdin, `commits` (commit and range reviews) or `pr` (`prism github`). See [Checking Against What Was Asked](review-pipeline.md#checking-against-what-was-asked) |
 | `--reasoning-effort` | How hard a reasoning model thinks before it answers (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), sent as Anthropic `output_config.effort`, OpenAI/Wafer/OpenRouter/Ollama `reasoning_effort`, Gemini 3+ `thinkingLevel`, or Gemini 2.5 `thinkingBudget`. A level the model refuses is dropped for that review. Lower effort is faster and uses fewer tokens | model's default |
 | `--max-findings` | Maximum number of findings. A chunked review asks each chunk for twice its even share (at least 10), not the whole limit | `50` |
 | `--context-lines` | Context lines in diff | `3` |
@@ -58,6 +61,9 @@ All review subcommands (and `prism github`) accept these flags:
 | `--exclude` | Exclude file path globs (comma-separated) | `vendor/**`, `**/*.gen.go`, `**/dist/**` |
 | `--rules` | Rules file path | |
 | `--no-function-context` | Keep plain hunks instead of widening them to their enclosing functions | `false` |
+| `--no-related-code` | Do not show the model [code from elsewhere in the repository](review-pipeline.md#related-code) that the change uses, or that uses it | `false` |
+| `--no-untracked` | Leave out new files git does not track yet when reviewing the working tree | `false` |
+| `--no-repo-rules` | Do not give the reviewer [the repository's own guidelines](rules-and-triage.md#the-repositorys-own-guidelines) | `false` |
 | `--no-auto-exclude` | Review lockfiles, generated code, minified assets, snapshots and deletions too | `false` |
 | `--no-verify-findings` | Report findings without [checking them against the code](review-pipeline.md#finding-verification) | `false` |
 | `--since` | Compare with an earlier review: a prism JSON report, a SARIF log, or `last` (this repo's last review) | |
@@ -74,6 +80,24 @@ A setting prism can't use fails the run with exit 2 before any model is called, 
 ### Pre-Commit Hook
 
 `prism hook install` adds a section to the repository's pre-commit hook, keeping what the hook already does, and `prism hook uninstall` removes only that section. The hook runs `prism review staged --fail-on high --format text --max-findings 10`; the flags of `hook install` change those three. A commit is blocked only by findings (exit 1). When the review itself fails, the hook prints a warning and lets the commit through.
+
+### Coding Agent Hooks
+
+`prism hook install --agent claude` (or `codex`) makes prism review each change when the coding agent says it is finished, before you look at it. Findings at or above `--fail-on` (default `high`) send the agent back to work with the finding's text.
+
+| Flag | Meaning |
+|------|---------|
+| `--agent claude\|codex` | The agent to install in |
+| `--scope project` (default) | `.claude/settings.json` or `.codex/hooks.json`, shared through the repository. Does nothing for people without prism |
+| `--scope local` | `.claude/settings.local.json` (Claude Code only) |
+| `--scope user` | `~/.claude/settings.json` or `~/.codex/hooks.json`, for every project |
+| `--fail-on` | `low`, `medium` or `high` |
+
+The rest of the file is kept, and `prism hook uninstall --agent …` removes only prism's entries. Codex runs a new hook only after you trust it with `/hooks`.
+
+What is reviewed is everything since the session began, or since all of it was last committed and reviewed clean: commits, uncommitted changes and new files, including edits you make meanwhile. A turn that changes nothing costs nothing. Each finding is raised once per session: the agent fixes it or says why it is wrong, and you are told what stayed open. The agent is sent back at most three times in a row (`--max-rounds` of `prism hook run`, the command the agent runs). The change is also checked against your prompts of the session ([`--intent`](review-pipeline.md#checking-against-what-was-asked)). For that the prompts, with secrets redacted, are kept in prism's cache directory and sent to the review model. `prism hook install --agent … --no-intent` turns this off.
+
+When a review fails or takes over nine minutes (`--timeout`), the agent finishes as usual and you see why the change was not reviewed.
 
 ### Mode-Specific Flags
 
@@ -122,7 +146,7 @@ Create a default config:
 prism config init
 ```
 
-`prism config set` takes `provider`, `model`, `format`, `failOn`, `minSeverity`, `confirmBlocking`, `reasoningEffort`, `maxFindings`, `contextLines`, `maxDiffBytes`, `chunkBytes`, `functionContext`, `autoExclude`, `verifyFindings`, `rulesFile`, `baselineFile` and `fallback`. Edit the file for the others, including lists and everything under `prices`, `cache` and `privacy`.
+`prism config set` takes `provider`, `model`, `format`, `failOn`, `minSeverity`, `confirm`, `confirmBlocking`, `reasoningEffort`, `maxFindings`, `contextLines`, `maxDiffBytes`, `chunkBytes`, `functionContext`, `relatedCode`, `autoExclude`, `untracked`, `repoRules`, `verifyFindings`, `rulesFile`, `baselineFile` and `fallback`. Edit the file for the others, including lists and everything under `prices`, `cache` and `privacy`.
 
 Example `config.json`:
 ```json
@@ -134,6 +158,7 @@ Example `config.json`:
   "failOn": "none",
   "minSeverity": "none",
   "reasoningEffort": "",
+  "confirm": "",
   "confirmBlocking": "",
   "maxFindings": 50,
   "contextLines": 3,
@@ -147,7 +172,10 @@ Example `config.json`:
   "baselineFile": "",
   "fallback": "",
   "autoExclude": true,
+  "untracked": true,
+  "repoRules": true,
   "functionContext": true,
+  "relatedCode": true,
   "verifyFindings": true,
   "prices": {},
   "cache": {
@@ -171,6 +199,7 @@ Example `config.json`:
 | `PRISM_FAIL_ON` | `failOn` |
 | `PRISM_MIN_SEVERITY` | `minSeverity` |
 | `PRISM_REASONING_EFFORT` | `reasoningEffort` |
+| `PRISM_CONFIRM` | `confirm` |
 | `PRISM_CONFIRM_BLOCKING` | `confirmBlocking` |
 | `PRISM_FORMAT` | `format` |
 | `PRISM_MAX_FINDINGS` | `maxFindings` |
@@ -179,7 +208,10 @@ Example `config.json`:
 | `PRISM_MAX_CONCURRENCY` | `maxConcurrency` — parallel LLM calls per review (0 = provider default) |
 | `PRISM_RATE_LIMIT_RPM` | `rateLimitRpm` — requests per minute cap (0 = provider default) |
 | `PRISM_FUNCTION_CONTEXT` | `functionContext` — widen hunks to their enclosing functions (default true) |
+| `PRISM_RELATED_CODE` | `relatedCode` — show the model code the change uses or that uses it (default true) |
 | `PRISM_VERIFY_FINDINGS` | `verifyFindings` — check findings against the code before reporting them (default true) |
+| `PRISM_UNTRACKED` | `untracked` — review new files git does not track yet with the working tree (default true) |
+| `PRISM_REPO_RULES` | `repoRules` |
 | `PRISM_AUTO_EXCLUDE` | `autoExclude` — leave out files not worth reviewing (default true) |
 | `PRISM_FALLBACK` | `fallback` — `provider:model` used when the primary provider fails |
 | `PRISM_BASELINE_FILE` | `baselineFile` — baseline path, relative to the repo root (`none` turns it off) |

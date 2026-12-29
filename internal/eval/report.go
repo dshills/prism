@@ -114,6 +114,19 @@ func (r *Report) picks() []string {
 	return out
 }
 
+// checkers say, for each model whose findings were checked, what the check
+// changed.
+func (r *Report) checkers() []string {
+	var out []string
+	for _, s := range r.Summaries {
+		if u := s.Unchecked; u != nil {
+			out = append(out, fmt.Sprintf("%s: the checker refuted %d finding(s); bugs caught %d → %d, precision %.0f%% → %.0f%%, F1 %.2f → %.2f, control FPs %d → %d",
+				s, u.Refuted, u.Caught, s.Caught, 100*u.Precision, 100*s.Precision, u.F1, s.F1, u.FalsePositives, s.FalsePositives))
+		}
+	}
+	return out
+}
+
 func costText(c *float64) string {
 	if c == nil {
 		return "cost unknown"
@@ -167,8 +180,12 @@ func (r *Report) failures() []string {
 }
 
 func (r *Report) intro() string {
-	return fmt.Sprintf("%d cases, %d seeded bugs, %d run(s) of each, %s.",
-		len(r.Cases), r.Bugs(), r.Runs, r.GeneratedAt.Local().Format("2006-01-02 15:04"))
+	without := ""
+	if !r.RelatedCode {
+		without = ", without related code"
+	}
+	return fmt.Sprintf("%d cases, %d seeded bugs, %d run(s) of each%s, %s.",
+		len(r.Cases), r.Bugs(), r.Runs, without, r.GeneratedAt.Local().Format("2006-01-02 15:04"))
 }
 
 const notes = "Models are ranked by F1, which combines bugs caught (recall) with precision. " +
@@ -210,6 +227,12 @@ func (r *Report) WriteText(w io.Writer) error {
 		p.f("\n")
 		for _, line := range picks {
 			p.f("%s\n", line)
+		}
+	}
+	if checkers := r.checkers(); len(checkers) > 0 {
+		p.f("\nWithout and with the checker, over the same reviews:\n")
+		for _, line := range checkers {
+			p.f("  %s\n", line)
 		}
 	}
 	p.f("\nBy bug:\n")
@@ -255,6 +278,12 @@ func (r *Report) WriteMarkdown(w io.Writer) error {
 		for _, line := range picks {
 			label, rest, _ := strings.Cut(line, ": ")
 			p.f("- **%s:** %s\n", label, rest)
+		}
+	}
+	if checkers := r.checkers(); len(checkers) > 0 {
+		p.f("\n## Without and with the checker\n\nOver the same reviews:\n\n")
+		for _, line := range checkers {
+			p.f("- %s\n", line)
 		}
 	}
 	p.f("\n## By bug\n\n| Bug | Tier | Caught | Missed by |\n|---|---|---|---|\n")

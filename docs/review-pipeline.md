@@ -34,12 +34,30 @@ A plain diff shows three lines around each change, not the function it's in. The
 
 It costs input tokens: on this repository's recent history the diffs grow about 1.4× (unlimited widening would be 1.6×). Turn it off with `functionContext: false` or `--no-function-context`. It applies to `unstaged`, `staged`, `commit` and `range`; snippets and codebase reviews already show whole files.
 
+## Related Code
+
+Some bugs can't be seen in the change: it passes dollars to a function that takes cents, or returns something its callers don't handle. Prism looks up the names in the changed lines and adds excerpts from the rest of the repository to the prompt:
+
+- **Users of a changed signature**, a few lines around each use.
+- **Definitions of what the change uses**, with their comments. A field is shown with its struct.
+- **Users of a function whose body changed**, if there is room.
+
+Each part of the review gets at most 8 KB, for reference only: findings are still about changed lines. Names are found by text search (`git grep`) and simple per-language patterns, not a compiler, so a name defined in many places is left out unless its package or module settles it. It covers Go, Python, JavaScript/TypeScript, Rust, Java, C/C++ and the like.
+
+The code comes from the tree the change leads to: the commit reviewed, the index for `staged`, or the working tree. `exclude`, `privacy.redactPaths` and secret redaction apply to it, and `--paths` doesn't, since the point is to look outside the change. A cached review is replayed only while its related code is the same. `coverage.relatedExcerpts` counts the excerpts.
+
+It is on by default. Turn it off with `relatedCode: false` or `--no-related-code`. [The eval results](eval.md#checkers-and-related-code) show what it does for two models. Snippets, codebase reviews and `prism github` don't use it.
+
 ## Language Guidance
 
 A generic review prompt misses language-specific bugs and flags idioms that aren't bugs. The system prompt adds guidance for the languages of the reviewed files: Go, Python, JavaScript/TypeScript, Rust, Java, C/C++, Shell and SQL. In multi-chunk reviews, every chunk shares one invariant system prompt carrying the union of language guidance across all files so provider prompt caches hit across chunks.
 
 - **What it covers:** the mistakes reviews tend to miss in that language (Go `defer` in loops, Python mutable defaults, unawaited promises, `unwrap` on input). It also has a "do not report" list of the language's common false positives, such as unchecked writes to a `bytes.Buffer` and style a formatter or linter enforces.
 - **Order:** sections come in a fixed order, so the same languages always give the same prompt, and any change to the guidance is a cache miss.
+
+## New Files
+
+`git diff` says nothing about files git does not track yet, so `prism review unstaged` (and `range` with a lone revision, such as `prism review range HEAD`) adds them itself. Files that `.gitignore` covers stay out, as do binary files, symlinks and files over 1 MB, and the same path filters, exclusions, redaction and size limit apply. When everything together is over `maxDiffBytes`, the tracked changes are kept and the new files are cut first. `coverage.untrackedFiles` counts them. Turn it off with `untracked: false` or `--no-untracked`.
 
 ## Files Left Out
 
@@ -51,6 +69,26 @@ Besides your own `exclude` patterns, prism leaves out content a model has nothin
 - **Sections with nothing to review:** deleted files, whose findings couldn't be verified against any new code anyway, plus renames and mode changes without edits, and binary files.
 
 Each file left out is listed in `coverage.excluded` with its reason, and in the text footer (`Excluded 3 files not worth reviewing: go.sum (lockfile), …`). Leaving them out is policy, not a gap, so it doesn't make the review incomplete. To review them anyway, set `autoExclude: false` or pass `--no-auto-exclude`. Files matching `privacy.redactPaths` are also omitted before any LLM call and listed in `coverage.excluded` with reason `redacted` (unaffected by `--no-auto-exclude` or `--no-redact`).
+
+## Checking Against What Was Asked
+
+`--intent` also checks the change against what was asked for: a spec, a plan, an issue, or the commits' or pull request's own description.
+
+```bash
+prism review staged --intent plan.md
+gh issue view 42 | prism review range origin/main..HEAD --intent -
+prism review range origin/main..HEAD --intent commits
+prism github 42 --intent pr
+```
+
+One extra model call sees the request and the whole change, and reports two kinds of findings under the category `intent`:
+
+- **Requirements not met**, `high` when something clearly asked for is missing or done differently. Each quotes the request; one whose quote is not in it is dropped. These findings are in no file: `locations` is empty, and text output says `(whole change)`. GitHub code scanning does not take SARIF results without a location.
+- **Changes nobody asked for**, at most `medium`, located by quoted code and verified like any other finding.
+
+They have stable IDs, count toward `--fail-on`, and can be accepted with the baseline (or `prism:ignore intent` for code). `--confirm` and `--confirm-blocking` do not apply to them. `coverage.intent` records the check. If the check fails, the review stands but is reported as incomplete. When the diff was cut at `maxDiffBytes` or `redactPaths` left part of it out, requirements are not judged, since the missing part may meet them.
+
+The request is at most 64 KB, is redacted like the diff, and is sent to the same model. The check does not apply to `codebase` reviews or `--per-commit`.
 
 ## Finding Verification
 

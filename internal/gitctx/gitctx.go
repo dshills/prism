@@ -2,6 +2,7 @@ package gitctx
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -11,12 +12,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/dshills/prism/internal/diffutil"
+	"github.com/dshills/prism/internal/guideline"
 	"github.com/dshills/prism/internal/pathglob"
 )
 
@@ -33,6 +36,11 @@ type DiffOptions struct {
 	// NoAutoExclude keeps the files prism's own rules would leave out
 	// (lockfiles, generated code, deletions; see autoExclude).
 	NoAutoExclude bool
+	// NoUntracked leaves out the files git does not track yet when the
+	// working tree is reviewed.
+	NoUntracked bool
+	// NoGuidelines leaves the repository's guidelines unread.
+	NoGuidelines bool
 }
 
 // DiffResult holds the collected diff and metadata.
@@ -48,6 +56,14 @@ type DiffResult struct {
 	// WidenedFiles counts the files whose hunks were widened to their
 	// enclosing function (DiffOptions.FunctionContext).
 	WidenedFiles int
+	// UntrackedFiles counts the reviewed files that git does not track yet.
+	UntrackedFiles int
+	// Guidelines are the repository's own rules for the files, as they were
+	// before the change.
+	Guidelines []guideline.Guideline
+	// Intent is what was asked for, in the words of whoever asked (a task, an
+	// issue, a plan). When set, the change is also checked against it.
+	Intent string
 	// Excluded lists the files prism's own rules left out of the diff, and
 	// why. Leaving them out is policy, not a gap: the review is still
 	// complete.
@@ -114,7 +130,8 @@ func GetRepoMeta(ctx context.Context) (RepoMeta, error) {
 	return meta, nil
 }
 
-// Unstaged returns the diff of working tree vs index. A file with merge
+// Unstaged returns the diff of working tree vs index, and the files git does
+// not track yet (unless opts.NoUntracked). A file with merge
 // conflicts is compared with our side (--ours): without it git writes a
 // combined diff ("diff --cc", "@@@"), which is not a unified diff.
 func Unstaged(ctx context.Context, opts DiffOptions) (DiffResult, error) {
@@ -171,7 +188,8 @@ func CommitOwn(ctx context.Context, c CommitInfo, opts DiffOptions) (DiffResult,
 	return r, nil
 }
 
-// Range returns the combined diff for a revision range.
+// Range returns the combined diff for a revision range. A lone revision is
+// compared with the working tree, new files included.
 func Range(ctx context.Context, revRange string, mergeBase bool, opts DiffOptions) (DiffResult, error) {
 	if err := checkRevision(revRange); err != nil {
 		return DiffResult{}, err
@@ -205,8 +223,29 @@ func collect(ctx context.Context, command []string, mode, rangeStr string, opts 
 	if err != nil {
 		return DiffResult{}, fmt.Errorf("git %s: %w", strings.Join(command, " "), err)
 	}
+	var u untracked
+	if !opts.NoUntracked && m.Root != "" && comparesWorkingTree(mode, rangeStr) {
+		budget := 0
+		if opts.MaxDiffBytes > 0 {
+			budget = max(opts.MaxDiffBytes-len(diff), 1)
+		}
+		if u, err = readUntracked(ctx, m.Root, opts, budget); err != nil {
+			return DiffResult{}, err
+		}
+		diff = u.addTo(diff, opts.MaxDiffBytes)
+	}
 	r := buildResultFor(ctx, m, diff, mode, rangeStr, opts)
 	r.WidenedFiles = widened
+	r.Excluded = append(r.Excluded, u.excluded...)
+	r.TruncatedBytes += u.unread
+	for _, s := range u.sections {
+		if slices.Contains(r.Files, diffutil.PathFromSection(s)) {
+			r.UntrackedFiles++
+		}
+	}
+	if !opts.NoGuidelines {
+		r.Guidelines = readGuidelines(ctx, m.Root, mode, rangeStr, r.Files)
+	}
 	return r, nil
 }
 
@@ -232,21 +271,7 @@ func Snippet(content, path, lang, base string) (DiffResult, error) {
 	if strings.TrimSpace(content) == "" {
 		return result, nil // nothing to review
 	}
-	body, newline := strings.CutSuffix(content, "\n")
-	lines := strings.Split(body, "\n")
-	var b strings.Builder
-	fmt.Fprintf(&b, "diff --git a/%s b/%s\n", path, path)
-	fmt.Fprintf(&b, "new file mode 100644\n")
-	fmt.Fprintf(&b, "--- /dev/null\n")
-	fmt.Fprintf(&b, "+++ b/%s\n", path)
-	fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
-	for _, line := range lines {
-		fmt.Fprintf(&b, "+%s\n", line)
-	}
-	if !newline {
-		b.WriteString("\\ No newline at end of file\n")
-	}
-	result.Diff = b.String()
+	result.Diff = newFileSection(path, content, false)
 	return result, nil
 }
 
@@ -549,6 +574,11 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 		files = kept
 	}
 
+	var guidelines []guideline.Guideline
+	if !opts.NoGuidelines {
+		guidelines = readGuidelines(ctx, dir, "codebase", "", files)
+	}
+
 	// Derive a cancellable context so the consumer can abort queued reads.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -650,6 +680,7 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 		Diff:           combined.String(),
 		Files:          includedFiles,
 		Mode:           "codebase",
+		Guidelines:     guidelines,
 		Repo:           meta,
 		TruncatedBytes: truncatedBytes,
 		Excluded:       excluded,
@@ -774,4 +805,58 @@ func gitOutputCtx(ctx context.Context, args ...string) (string, error) {
 		return string(out), err
 	}
 	return string(out), nil
+}
+
+// SessionBase is the revision that the change of a working session begun at
+// started is compared with, given the base it had so far ("" for a new
+// session, whose base is HEAD). Commits older than the session are not its
+// work, so when it pulled them in, or moved to another branch, the base
+// moves to the last of them. In a repository without commits it is the empty
+// tree.
+func SessionBase(ctx context.Context, base string, started time.Time) (string, error) {
+	head, err := gitOutputCtx(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		empty, err := gitOutputCtx(ctx, "hash-object", "-t", "tree", os.DevNull)
+		return strings.TrimSpace(empty), err
+	}
+	head = strings.TrimSpace(head)
+	if base == "" || checkRevision(base) != nil {
+		return head, nil
+	}
+	within := func(a, b string) bool {
+		_, err := gitOutputCtx(ctx, "merge-base", "--is-ancestor", a, b)
+		return err == nil
+	}
+	// A second earlier: git keeps whole seconds, and a commit made as the
+	// session began may be its own.
+	before := "@" + strconv.FormatInt(started.Unix()-1, 10)
+	older, _ := gitOutputCtx(ctx, "rev-list", "-1", "--first-parent", "--before="+before, head, "--")
+	older = strings.TrimSpace(older)
+	switch {
+	case !within(base, head):
+		return cmp.Or(older, head), nil
+	case older != "" && within(base, older):
+		return older, nil
+	}
+	return base, nil
+}
+
+// CommitMessages is the messages, oldest first, of the commits that a commit
+// or range review of rev covers.
+func CommitMessages(ctx context.Context, mode, rev string) (string, error) {
+	if err := checkRevision(rev); err != nil {
+		return "", err
+	}
+	args := []string{"log", "--reverse", "--format=%B"}
+	switch _, isRange := RangeTip(rev); {
+	case mode == "commit":
+		args = append(args, "-1", rev)
+	case !isRange: // compared with the working tree
+		args = append(args, "--no-merges", rev+"..HEAD")
+	case strings.Contains(rev, "..."):
+		args = append(args, "--no-merges", "--right-only", rev) // not the base branch's own
+	default:
+		args = append(args, "--no-merges", rev)
+	}
+	return gitOutputCtx(ctx, append(args, "--")...)
 }

@@ -77,6 +77,8 @@ func DiffOptionsFromConfig(cfg config.Config) gitctx.DiffOptions {
 		Exclude:         cfg.Exclude,
 		NoAutoExclude:   !cfg.ShouldAutoExclude(),
 		FunctionContext: cfg.ShouldFunctionContext(),
+		NoUntracked:     !cfg.ShouldUntracked(),
+		NoGuidelines:    !cfg.ShouldRepoRules(),
 	}
 }
 
@@ -104,6 +106,11 @@ func promptFingerprint(builder PromptBuilder, cfg config.Config, rules *Rules) s
 		// prompt may leave them out: they are keyed whole instead.
 		sets, _ := json.Marshal(rules.Sets)
 		key += "\x00sets=" + string(sets)
+	}
+	if rules != nil && len(rules.guidelines) > 0 {
+		// So do the guidelines of a directory.
+		guidelines, _ := json.Marshal(rules.guidelines)
+		key += "\x00guidelines=" + string(guidelines)
 	}
 	h := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%x", h[:16])
@@ -322,6 +329,7 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 	cov = NewCoverage(ConfigReviewer(cfg.Provider, cfg.Model), len(keptFiles), reviewedBytes, diff.TruncatedBytes)
 	cov.Excluded = append(append([]gitctx.Excluded(nil), diff.Excluded...), redactedExcluded...)
 	cov.WidenedFiles = diff.WidenedFiles
+	cov.UntrackedFiles = diff.UntrackedFiles
 
 	if strings.TrimSpace(redactedDiff) == "" {
 		return nil, cov, 0, true, nil
@@ -355,6 +363,8 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 	if err != nil {
 		return nil, cov, 0, false, fmt.Errorf("loading rules: %w", err)
 	}
+	rules = rules.with(guidelinesFor(diff, cfg))
+	cov.Guidelines = rules.guidelineNames()
 	builder := opts.builder
 	sharedSysFn := opts.sharedSysFn
 	if builder == nil {
@@ -366,12 +376,25 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 
 	prompt := promptFingerprint(builder, cfg, rules)
 
+	parts := []string{redactedDiff}
+	if chunks != nil {
+		parts = make([]string, len(chunks))
+		for i, c := range chunks {
+			parts[i] = c.Diff
+		}
+	}
+	sections, excerpts := relatedCode(ctx, diff, parts, cfg)
+	cov.RelatedExcerpts = excerpts
+	for i := range chunks {
+		chunks[i].related = sections[i]
+	}
+
 	if chunks != nil {
 		// Chunked: one cache entry per chunk, so a re-review after an edit
 		// sends only the chunks that changed.
 		findings, llmMs, err = reviewChunksCached(ctx, chunks, cfg, rules, builder, sharedSysFn, prompt, reviewCache, &cov)
 	} else {
-		findings, llmMs, err = reviewWholeCached(ctx, redactedDiff, keptFiles, cfg, rules, builder, prompt, reviewCache, &cov)
+		findings, llmMs, err = reviewWholeCached(ctx, part{diff: redactedDiff, files: keptFiles, related: sections[0]}, cfg, rules, builder, prompt, reviewCache, &cov)
 	}
 	if err != nil {
 		return nil, cov, llmMs, false, err
@@ -386,11 +409,11 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 
 // reviewWholeCached reviews a diff that fits in one prompt, with one cache
 // entry for the whole diff.
-func reviewWholeCached(ctx context.Context, redactedDiff string, files []string, cfg config.Config, rules *Rules, builder PromptBuilder, prompt string, rc *cache.Cache, cov *Coverage) ([]Finding, int64, error) {
-	cacheKey := diffCacheKey(cfg, prompt, redactedDiff)
+func reviewWholeCached(ctx context.Context, whole part, cfg config.Config, rules *Rules, builder PromptBuilder, prompt string, rc *cache.Cache, cov *Coverage) ([]Finding, int64, error) {
+	cacheKey := diffCacheKey(cfg, prompt, whole.diff+"\x00"+whole.related)
 	if cached, ok := rc.Get(cacheKey); ok {
 		// A corrupt entry falls through to the LLM.
-		if findings, err := parseReviewedFindings(cached, redactedDiff); err == nil {
+		if findings, err := parseReviewedFindings(cached, whole.diff); err == nil {
 			// Legacy cache entries may lack provenance; stamp from the cache
 			// key's (provider, model) since the key itself fixes them.
 			cov.CacheHit = true
@@ -414,7 +437,7 @@ func reviewWholeCached(ctx context.Context, redactedDiff string, files []string,
 		defer shared.release()
 		pr.limiter = shared.limiter
 	}
-	res, err := pr.review(ctx, part{diff: redactedDiff, files: files}, 0)
+	res, err := pr.review(ctx, whole, 0)
 	cov.LLMCalls += res.calls
 	cov.Splits += res.splits
 	res.salvage.record(cov)
@@ -445,7 +468,7 @@ func reviewChunksCached(ctx context.Context, chunks []Chunk, cfg config.Config, 
 	perChunk := make([][]Finding, len(chunks))
 	var todo []int
 	for i, c := range chunks {
-		keys[i] = chunkCacheKey(cfg, prompt, c.Diff)
+		keys[i] = chunkCacheKey(cfg, prompt, c.Diff+"\x00"+c.related)
 		if cached, ok := rc.Get(keys[i]); ok {
 			// A corrupt entry is a miss.
 			if fs, err := parseReviewedFindings(cached, c.Diff); err == nil {

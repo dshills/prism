@@ -32,6 +32,9 @@ func (c *checker) Review(_ context.Context, req providers.ReviewRequest) (provid
 	if strings.Contains(req.UserPrompt, "Title: wrong") {
 		v = "```json\n" + `{"verdict":"refute","reason":"the value is checked on line 3"}` + "\n```"
 	}
+	if strings.Contains(req.UserPrompt, "Title: trivial") {
+		v = `{"reason":"nobody passes nil","verdict":"minor"}`
+	}
 	return providers.ReviewResponse{Content: v, Provider: "mock", Model: "checker", Usage: providers.Usage{InputTokens: 100, OutputTokens: 10}}, nil
 }
 
@@ -253,4 +256,43 @@ func titlesOf(fs []Finding) []string {
 		out = append(out, f.Title)
 	}
 	return out
+}
+
+// confirm checks every finding, with or without a gate, and takes the place
+// of confirmBlocking.
+func TestConfirm_All(t *testing.T) {
+	c := &checker{}
+	useProvider(t, c)
+	cfg := confirmConfig(t)
+	cfg.Confirm, cfg.FailOn = "mock:checker", "none"
+	findings := blockingFindings()
+	findings[2].Title = "wrong too"
+	var cov Coverage
+	kept, discarded, _, err := FinalizeFindings(context.Background(), findings, gitctx.DiffResult{Diff: fileDiff("a.go", "x := load()")}, cfg, &cov)
+	if err != nil || len(kept) != 1 || len(discarded) != 2 || !discarded[1].Refuted || c.calls() != 3 {
+		t.Errorf("kept %v, discarded %+v, err %v", titlesOf(kept), discarded, err)
+	}
+	if line := cov.ConfirmLine(); line != "Second opinion by mock/checker: 3 checked, 2 refuted" {
+		t.Errorf("line %q", line)
+	}
+}
+
+// A check of every finding also drops true but minor ones. A check of the
+// blocking ones asks only whether they are correct, so there "minor" is no
+// answer and the finding stays.
+func TestConfirm_Minor(t *testing.T) {
+	useProvider(t, &checker{})
+	diff := gitctx.DiffResult{Diff: fileDiff("a.go", "x := load()")}
+	findings := []Finding{{ID: "t", Title: "trivial", Severity: SeverityHigh, Category: CategoryBug, Locations: []Location{{Path: "a.go", Lines: LineRange{Start: 1, End: 1}}}}}
+
+	cfg := confirmConfig(t)
+	kept, _, _, err := FinalizeFindings(context.Background(), findings, diff, cfg, nil)
+	if err != nil || len(kept) != 1 {
+		t.Errorf("blocking: kept %v, %v", titlesOf(kept), err)
+	}
+	cfg.ConfirmBlocking, cfg.Confirm = "", "mock:checker"
+	kept, gone, _, err := FinalizeFindings(context.Background(), findings, diff, cfg, nil)
+	if err != nil || len(kept) != 0 || len(gone) != 1 || !gone[0].Refuted || gone[0].Reason != "minor according to mock:checker: nobody passes nil" {
+		t.Errorf("all: kept %v, discarded %+v, %v", titlesOf(kept), gone, err)
+	}
 }

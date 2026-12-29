@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -27,11 +28,16 @@ func TestParseSpec(t *testing.T) {
 		want Spec
 		err  bool
 	}{
-		{"wafer:GLM-5.3", Spec{"wafer", "GLM-5.3", ""}, false},
-		{"Wafer:GLM-5.3@LOW", Spec{"wafer", "GLM-5.3", "low"}, false},
-		{"openrouter:amazon/ergo-1.0@high", Spec{"openrouter", "amazon/ergo-1.0", "high"}, false},
-		{"openrouter:meta/llama-4:free", Spec{"openrouter", "meta/llama-4:free", ""}, false},
-		{"openrouter:meta/llama-4:free@none", Spec{"openrouter", "meta/llama-4:free", "none"}, false},
+		{"wafer:GLM-5.3", Spec{"wafer", "GLM-5.3", "", ""}, false},
+		{"Wafer:GLM-5.3@LOW", Spec{"wafer", "GLM-5.3", "low", ""}, false},
+		{"openrouter:amazon/ergo-1.0@high", Spec{"openrouter", "amazon/ergo-1.0", "high", ""}, false},
+		{"openrouter:meta/llama-4:free", Spec{"openrouter", "meta/llama-4:free", "", ""}, false},
+		{"openrouter:meta/llama-4:free@none", Spec{"openrouter", "meta/llama-4:free", "none", ""}, false},
+		{"wafer:a@low+openai:b", Spec{"wafer", "a", "low", "openai:b"}, false},
+		{"openrouter:x/a+plus", Spec{"openrouter", "x/a+plus", "", ""}, false},
+		{"wafer:a+openai:b@low", Spec{}, true},
+		{"wafer:a+openai:b+openai:c", Spec{}, true},
+		{"wafer:a+openai:", Spec{}, true},
 		{"GLM-5.3", Spec{}, true},
 		{":model", Spec{}, true},
 		{"wafer:", Spec{}, true},
@@ -53,9 +59,9 @@ func TestParseSpec(t *testing.T) {
 // A model that catches every bug ranks above one that errors, and the
 // report renders every format.
 func TestRun(t *testing.T) {
-	good := Spec{"p", "good", "low"}
-	bad := Spec{"p", "bad", ""}
-	unpriced := Spec{"q", "unpriced", ""}
+	good := Spec{"p", "good", "low", ""}
+	bad := Spec{"p", "bad", "", ""}
+	unpriced := Spec{"q", "unpriced", "", ""}
 	cases, err := SelectCases([]string{"prober", "clean-retry"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +185,7 @@ func TestWithCatalogPrices(t *testing.T) {
 	t.Cleanup(func() { waferPrices = providers.WaferPrices })
 	configured := map[string]config.Price{"wafer:Kimi-K3": {Input: 1, Output: 2}}
 	got := withCatalogPrices(context.Background(), configured, []Spec{
-		{"wafer", "GLM-5.3", "low"}, {"wafer", "Kimi-K3", ""}, {"wafer", "Unlisted", ""}, {"openrouter", "x/y", ""},
+		{"wafer", "GLM-5.3", "low", ""}, {"wafer", "Kimi-K3", "", ""}, {"wafer", "Unlisted", "", ""}, {"openrouter", "x/y", "", ""},
 	})
 	if got["wafer:GLM-5.3"] != (config.Price{Input: 0.2, Output: 1.8}) || got["wafer:Kimi-K3"] != (config.Price{Input: 1, Output: 2}) {
 		t.Errorf("prices = %v", got)
@@ -191,7 +197,7 @@ func TestWithCatalogPrices(t *testing.T) {
 		t.Errorf("configured changed (%v) or catalog read %d times", configured, calls)
 	}
 	waferPrices = func(context.Context) (map[string]providers.ModelPrice, error) { return nil, errors.New("offline") }
-	if got := withCatalogPrices(context.Background(), nil, []Spec{{"wafer", "GLM-5.3", ""}}); len(got) != 0 {
+	if got := withCatalogPrices(context.Background(), nil, []Spec{{"wafer", "GLM-5.3", "", ""}}); len(got) != 0 {
 		t.Errorf("an unreadable catalog should leave costs unknown: %v", got)
 	}
 }
@@ -200,7 +206,7 @@ func TestWithCatalogPrices(t *testing.T) {
 // case's findings and a failed review's missing ones do not count toward it,
 // and each tier is scored apart.
 func TestSummarize_PrecisionAndTiers(t *testing.T) {
-	s := Spec{"p", "m", ""}
+	s := Spec{"p", "m", "", ""}
 	got := Summarize([]Result{
 		{Spec: s, Case: "a", Tier: "easy", Complete: true, Caught: []string{"a/1"}, Hits: 1, Extra: 3, Findings: make([]review.Finding, 4)},
 		// Two findings on the one bug caught: the repeat counts against precision.
@@ -230,7 +236,7 @@ func TestSummarize_PrecisionAndTiers(t *testing.T) {
 // A model that catches every bug among a flood of findings ranks below one
 // that catches nearly all of them cleanly.
 func TestSummarize_RanksByF1(t *testing.T) {
-	noisy, clean := Spec{"p", "noisy", ""}, Spec{"p", "clean", ""}
+	noisy, clean := Spec{"p", "noisy", "", ""}, Spec{"p", "clean", "", ""}
 	got := Summarize([]Result{
 		{Spec: noisy, Case: "a", Complete: true, Caught: []string{"a/1", "a/2", "a/3", "a/4"}, Hits: 4, Findings: make([]review.Finding, 40)},
 		{Spec: clean, Case: "a", Complete: true, Caught: []string{"a/1", "a/2", "a/3"}, Missed: []string{"a/4"}, Hits: 3, Findings: make([]review.Finding, 4)},
@@ -257,7 +263,7 @@ func TestEvaluate_OneFindingTwoBugs(t *testing.T) {
 	fake := func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error) {
 		return &review.Report{Findings: []review.Finding{both}, Coverage: review.Coverage{Complete: true}}, nil
 	}
-	r, _ := evaluate(context.Background(), fake, config.Default(), Spec{"p", "m", ""}, c, 1, gitctx.DiffResult{})
+	r, _ := evaluate(context.Background(), fake, config.Default(), Spec{"p", "m", "", ""}, c, 1, gitctx.DiffResult{})
 	if len(r.Caught) != 2 || r.Hits != 1 {
 		t.Errorf("caught %v with %d hit(s); want both bugs from one hit", r.Caught, r.Hits)
 	}
@@ -266,7 +272,7 @@ func TestEvaluate_OneFindingTwoBugs(t *testing.T) {
 // An incomplete review's findings count toward precision as its catches
 // count toward recall; an errored review has neither.
 func TestSummarize_IncompleteCounts(t *testing.T) {
-	s := Spec{"p", "m", ""}
+	s := Spec{"p", "m", "", ""}
 	got := Summarize([]Result{
 		{Spec: s, Case: "a", Complete: false, Caught: []string{"a/1"}, Hits: 1, Findings: make([]review.Finding, 4)},
 		{Spec: s, Case: "b", Error: "boom", Missed: []string{"b/1"}},
@@ -279,7 +285,7 @@ func TestSummarize_IncompleteCounts(t *testing.T) {
 // Unrun/stopped reviews (Error != "" and WallMs == 0) must not pull MedianMs
 // down to zero, and a review with no reported token entries must leave CostUSD nil.
 func TestSummarize_MedianSkipsUnrunAndEmptyTokensCostUnknown(t *testing.T) {
-	s := Spec{"p", "m", ""}
+	s := Spec{"p", "m", "", ""}
 	got := Summarize([]Result{
 		{Spec: s, Case: "a", Complete: true, WallMs: 1000},
 		{Spec: s, Case: "b", Error: "not run: key refused", WallMs: 0},
@@ -304,7 +310,7 @@ func TestSummarize_MedianSkipsUnrunAndEmptyTokensCostUnknown(t *testing.T) {
 
 // A model listed twice is reviewed once per case and run.
 func TestRun_DuplicateSpecs(t *testing.T) {
-	s := Spec{"p", "m", ""}
+	s := Spec{"p", "m", "", ""}
 	fake := func(context.Context, gitctx.DiffResult, config.Config) (*review.Report, error) {
 		return &review.Report{Coverage: review.Coverage{Complete: true}}, nil
 	}
@@ -330,14 +336,14 @@ func TestRun_StopsModelWhoseKeyIsRefused(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv("OPENAI_API_KEY", "past-its-limit")
 	t.Setenv("PRISM_OPENAI_BASE_URL", srv.URL)
-	other := Spec{"p", "m", ""}
+	other := Spec{"p", "m", "", ""}
 	fake := func(ctx context.Context, d gitctx.DiffResult, cfg config.Config) (*review.Report, error) {
 		if cfg.Provider == "openai" {
 			return review.Run(ctx, d, cfg)
 		}
 		return &review.Report{Coverage: review.Coverage{Complete: true}}, nil
 	}
-	specs := []Spec{{"openai", "gpt-a", ""}, {"openai", "gpt-b", ""}, other}
+	specs := []Spec{{"openai", "gpt-a", "", ""}, {"openai", "gpt-b", "", ""}, other}
 	rep, err := Run(context.Background(), Options{Specs: specs, Cases: []string{"prober", "retry-body", "transfer-locks"}, Runs: 2, Parallel: 1, Config: config.Default(), review: fake})
 	if err != nil {
 		t.Fatal(err)
@@ -401,7 +407,7 @@ func TestRun_OneRefusalDoesNotStop(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests.Store(0)
-			rep, err := Run(context.Background(), Options{Specs: []Spec{{"openai", "m", ""}}, Cases: tc.cases, Runs: tc.runs, Parallel: 1, Config: config.Default(), review: fake})
+			rep, err := Run(context.Background(), Options{Specs: []Spec{{"openai", "m", "", ""}}, Cases: tc.cases, Runs: tc.runs, Parallel: 1, Config: config.Default(), review: fake})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -445,7 +451,7 @@ func TestRun_StopKeepsInFlightErrors(t *testing.T) {
 		}
 		return nil, ctx.Err()
 	}
-	rep, err := Run(context.Background(), Options{Specs: []Spec{{"openai", "m", ""}}, Cases: []string{"prober", "retry-body", "transfer-locks", "loader-ttl"}, Parallel: 4, Config: config.Default(), review: fake})
+	rep, err := Run(context.Background(), Options{Specs: []Spec{{"openai", "m", "", ""}}, Cases: []string{"prober", "retry-body", "transfer-locks", "loader-ttl"}, Parallel: 4, Config: config.Default(), review: fake})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,5 +460,51 @@ func TestRun_StopKeepsInFlightErrors(t *testing.T) {
 		if !strings.Contains(r.Error, want[r.Case]) {
 			t.Errorf("%s: error %q, want it to contain %q", r.Case, r.Error, want[r.Case])
 		}
+	}
+}
+
+// With a checker, one set of reviews gives the scores without it and with it.
+func TestEvaluate_Checker(t *testing.T) {
+	cases, err := SelectCases([]string{"prober"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, spec := cases[0], Spec{"p", "m", "", "p:checker"}
+	bug := c.Bugs[0]
+	real := review.Finding{Title: bug.Keywords[0], Locations: []review.Location{{Path: bug.Path, Lines: review.LineRange{Start: bug.Line, End: bug.Line}}}}
+	noise := review.Finding{Title: "noise", Locations: []review.Location{{Path: bug.Path}}}
+	run := func(kept []review.Finding, refuted review.Finding, failed int) Result {
+		fake := func(_ context.Context, _ gitctx.DiffResult, cfg config.Config) (*review.Report, error) {
+			return &review.Report{Findings: kept,
+				Discarded: []review.Discard{{Finding: refuted, Refuted: true}, {Finding: noise, Reason: "evidence not found"}},
+				Coverage:  review.Coverage{Complete: true, Confirm: &review.ConfirmUse{Failed: failed}}}, nil
+		}
+		r, err := evaluate(context.Background(), fake, config.Default(), spec, c, 1, gitctx.DiffResult{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	good := run([]review.Finding{real}, noise, 0)
+	if u := good.Unchecked; u == nil || u.Refuted != 1 || u.BuggyFindings != 2 || u.Caught != len(good.Caught) || good.Failed() {
+		t.Errorf("noise refuted: %+v", good)
+	}
+	bad := run([]review.Finding{noise}, real, 1)
+	if u := bad.Unchecked; u.Caught != 1 || len(bad.Caught) != 0 || !bad.Failed() {
+		t.Errorf("a real bug refuted, a check failed: %+v", bad)
+	}
+	s := Summarize([]Result{good}, []Spec{spec})[0]
+	if s.Precision != 1 || s.Unchecked.Precision != 0.5 || s.F1 <= s.Unchecked.F1 {
+		t.Errorf("summary: %+v, unchecked %+v", s, s.Unchecked)
+	}
+	rep := Report{Cases: cases, Runs: 1, Summaries: []Summary{s}}
+	for name, write := range map[string]func(io.Writer) error{"text": rep.WriteText, "markdown": rep.WriteMarkdown} {
+		var b strings.Builder
+		if err := write(&b); err != nil || !strings.Contains(b.String(), "precision 50% → 100%") {
+			t.Errorf("%s: %v\n%s", name, err, b.String())
+		}
+	}
+	if cfg := reviewConfig(config.Config{Confirm: "mine:own"}, Spec{Provider: "p", Model: "m"}, t.TempDir()); cfg.Confirm != "" {
+		t.Error("the person's own checker was used")
 	}
 }

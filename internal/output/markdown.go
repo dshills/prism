@@ -33,6 +33,15 @@ func (m *MarkdownWriter) Write(w io.Writer, report *review.Report) error {
 	if line := report.Coverage.TokensLine(); line != "" {
 		ew.printf("_%s_\n\n", line)
 	}
+	if line := report.Coverage.GuidelinesLine(); line != "" {
+		ew.printf("_%s_\n\n", line)
+	}
+	if line := report.Coverage.ConfirmLine(); line != "" {
+		ew.printf("_%s_\n\n", line)
+	}
+	if line := report.Coverage.IntentLine(); line != "" {
+		ew.printf("_%s_\n\n", line)
+	}
 	if line := report.Coverage.ExcludedLine(); line != "" {
 		ew.printf("_%s_\n\n", line)
 	}
@@ -221,7 +230,7 @@ func writeMarkdownDelta(ew *errWriter, report *review.Report) {
 	ew.printf("\n<details><summary>Resolved %d finding(s)</summary>\n\n", len(d.Resolved))
 	for _, f := range d.Resolved {
 		loc := primaryLocation(f)
-		ew.printf("- `%s:%d` %s\n", loc.Path, loc.Lines.Start, f.Title)
+		ew.printf("- `%s` %s\n", formatLocation(loc), f.Title)
 	}
 	ew.println("\n</details>")
 }
@@ -235,7 +244,7 @@ func writeMarkdownSuppressed(ew *errWriter, report *review.Report) {
 	ew.printf("\n<details><summary>Suppressed %d accepted finding(s)</summary>\n\n", len(report.Suppressed))
 	for _, s := range report.Suppressed {
 		loc := primaryLocation(s.Finding)
-		ew.printf("- `%s:%d` %s — %s%s\n", loc.Path, loc.Lines.Start, s.Finding.Title, suppressionSource(s), suppressionReason(s))
+		ew.printf("- `%s` %s — %s%s\n", formatLocation(loc), s.Finding.Title, suppressionSource(s), suppressionReason(s))
 	}
 	ew.println("\n</details>")
 }
@@ -248,7 +257,7 @@ func writeMarkdownDiscarded(ew *errWriter, report *review.Report) {
 	ew.printf("\n<details><summary>Discarded %d finding(s) that failed verification</summary>\n\n", len(report.Discarded))
 	for _, d := range report.Discarded {
 		loc := primaryLocation(d.Finding)
-		ew.printf("- `%s:%d` %s — %s\n", loc.Path, loc.Lines.Start, d.Finding.Title, d.Reason)
+		ew.printf("- `%s` %s — %s\n", formatLocation(loc), d.Finding.Title, d.Reason)
 	}
 	ew.println("\n</details>")
 }

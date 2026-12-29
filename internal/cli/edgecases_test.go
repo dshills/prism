@@ -63,7 +63,17 @@ func TestGitHub_AppliesFilters(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&posted)
 			return
 		}
-		if !strings.HasSuffix(r.URL.Path, "/pulls/7") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/git/trees/base1"):
+			_, _ = io.WriteString(w, `{"tree":[{"path":"REVIEW.md","type":"blob","sha":"1"}]}`)
+			return
+		case strings.HasSuffix(r.URL.Path, "/git/blobs/1"):
+			_, _ = io.WriteString(w, "Rule from the base branch.")
+			return
+		case strings.HasSuffix(r.URL.Path, "/pulls/7") && strings.HasSuffix(r.Header.Get("Accept"), "+json"):
+			_, _ = io.WriteString(w, `{"title":"t","body":"b","base":{"sha":"base1"}}`)
+			return
+		case !strings.HasSuffix(r.URL.Path, "/pulls/7"):
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 		_, _ = io.WriteString(w, section("a.go")+section("docs/b.go")+section("go.sum")+section("vendor/v.go"))
@@ -84,6 +94,9 @@ func TestGitHub_AppliesFilters(t *testing.T) {
 	sent := prompts()
 	if !strings.Contains(sent, "a.go") || strings.Contains(sent, "docs/b.go") || strings.Contains(sent, "go.sum") || strings.Contains(sent, "vendor/v.go") {
 		t.Errorf("sent the wrong files: %s", sent)
+	}
+	if !strings.Contains(sent, "Rule from the base branch") {
+		t.Errorf("the base branch's guidelines were not sent: %s", sent)
 	}
 	if c, ok := posted["comments"].([]any); !ok || len(c) != 0 {
 		t.Errorf("comments = %v, want an empty list", posted["comments"])

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,37 +51,104 @@ func NewClient() (*Client, error) {
 
 // GetPRDiff fetches the diff for a pull request.
 func (c *Client) GetPRDiff(ctx context.Context, owner, repo string, prNumber int) (string, error) {
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls/%d", c.apiURL, owner, repo, prNumber)
+	return c.getPR(ctx, owner, repo, prNumber, "application/vnd.github.v3.diff")
+}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+// PullRequest is what a pull request says about its change.
+type PullRequest struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Base  struct {
+		SHA string `json:"sha"`
+	} `json:"base"`
+}
+
+// GetPR fetches a pull request.
+func (c *Client) GetPR(ctx context.Context, owner, repo string, prNumber int) (PullRequest, error) {
+	var pr PullRequest
+	body, err := c.getPR(ctx, owner, repo, prNumber, "application/vnd.github+json")
 	if err != nil {
-		return "", fmt.Errorf("creating request: %w", err)
+		return pr, err
+	}
+	if err := json.Unmarshal([]byte(body), &pr); err != nil {
+		return pr, fmt.Errorf("reading PR #%d: %w", prNumber, err)
+	}
+	return pr, nil
+}
+
+// getPR fetches a pull request in the form accept names.
+func (c *Client) getPR(ctx context.Context, owner, repo string, prNumber int, accept string) (string, error) {
+	status, body, err := c.get(ctx, fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, prNumber), accept)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("fetching PR: %w", err)
+	case status == http.StatusNotFound:
+		return "", fmt.Errorf("PR #%d not found in %s/%s", prNumber, owner, repo)
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return "", fmt.Errorf("authentication failed: %s", body)
+	case status != http.StatusOK:
+		return "", fmt.Errorf("GitHub API error (status %d): %s", status, body)
+	}
+	return body, nil
+}
+
+// ReadFiles reads the text of the files at paths as they are at ref. Paths
+// that ref does not have are left out.
+func (c *Client) ReadFiles(ctx context.Context, owner, repo, ref string, paths []string) (map[string]string, error) {
+	base := fmt.Sprintf("/repos/%s/%s", owner, repo)
+	status, body, err := c.get(ctx, base+"/git/trees/"+url.PathEscape(ref)+"?recursive=1", "application/vnd.github+json")
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("GitHub API error (status %d)", status)
+	}
+	var tree struct {
+		Truncated bool `json:"truncated"`
+		Tree      []struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+			SHA  string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(body), &tree)
+	}
+	if err == nil && tree.Truncated {
+		err = errors.New("the repository has too many files for GitHub to list")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listing files at %s: %w", ref, err)
+	}
+	out := map[string]string{}
+	for _, f := range tree.Tree {
+		if f.Type != "blob" || !slices.Contains(paths, f.Path) {
+			continue
+		}
+		status, text, err := c.get(ctx, base+"/git/blobs/"+f.SHA, "application/vnd.github.raw+json")
+		if err == nil && status != http.StatusOK {
+			err = fmt.Errorf("GitHub API error (status %d)", status)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", f.Path, err)
+		}
+		out[f.Path] = text
+	}
+	return out, nil
+}
+
+// get is one API request's status and body.
+func (c *Client) get(ctx context.Context, path, accept string) (status int, body string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiURL+path, nil)
+	if err != nil {
+		return 0, "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.github.v3.diff")
-
+	req.Header.Set("Accept", accept)
 	resp, err := c.httpCli.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetching PR diff: %w", err)
+		return 0, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("reading response: %w", err)
-	}
-
-	if resp.StatusCode == 404 {
-		return "", fmt.Errorf("PR #%d not found in %s/%s", prNumber, owner, repo)
-	}
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return "", fmt.Errorf("authentication failed: %s", string(body))
-	}
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("GitHub API error (status %d): %s", resp.StatusCode, string(body))
-	}
-
-	return string(body), nil
+	data, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(data), err
 }
 
 // ReviewComment represents an inline comment on a PR review.

@@ -220,7 +220,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := struct {
 		Documents []*docs.Document `json:"documents"`
-		Next      string      `json:"next,omitempty"`
+		Next      string           `json:"next,omitempty"`
 	}{Documents: page}
 	if len(page) == limit && len(all) > 0 && page[len(page)-1].ID != all[len(all)-1].ID {
 		resp.Next = page[len(page)-1].ID

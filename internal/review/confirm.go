@@ -3,12 +3,12 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/dshills/prism/internal/cache"
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/diffutil"
 	"github.com/dshills/prism/internal/gitctx"
@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	// maxConfirmations caps the second-opinion calls of one review; the
-	// most severe blocking findings are checked first, the rest kept as
-	// they are.
-	maxConfirmations = 20
+	// maxConfirmations and maxConfirmationsAll cap the second-opinion calls
+	// of one review, of its blocking findings or of them all; the most
+	// severe are checked first, the rest kept as they are.
+	maxConfirmations    = 20
+	maxConfirmationsAll = 50
 	// confirmConcurrency is how many checks run at once.
 	confirmConcurrency = 4
 	// maxConfirmContext is the most code sent with a finding, around its
@@ -29,10 +30,27 @@ const (
 	// confirmVersion is part of a cached verdict's key: a change to the
 	// prompt or its parsing must not replay verdicts given to the old one.
 	// 2: place shared code block before the variable finding for prefix caching.
-	confirmVersion = 2
+	// 3: a check of every finding also turns down minor ones.
+	confirmVersion = 3
 )
 
-const confirmSystemPrompt = `You are a senior engineer checking one finding from an automated code review before it blocks a change.
+const confirmSystemPrompt = "You are a senior engineer checking one finding from an automated code review before it blocks a change.\n" + confirmTask
+
+// confirmAllSystemPrompt is for a check of every finding, most of which
+// block nothing. Reviewers are seldom wrong about the code; what they report
+// too much of is true but of no use, so this asks about that too.
+const confirmAllSystemPrompt = `You are a senior engineer checking one finding from an automated code review before it is reported. The author should hear only about real defects in this change.
+
+Work out the situation in which the finding would bite: who does what, with which values. Then give one verdict:
+- "refute": the finding is wrong. The code does not do what it claims, or the code shown already handles it.
+- "minor": the finding may be true, but it is not worth the author's time. Its situation is one that nothing here suggests will happen: a caller misusing the code (such as passing nil where a value is plainly expected), numbers far beyond what the data would hold, a dependency behaving oddly. Or it asks for more than the change sets out to do: hardening, tuning, a stricter check, a nicer error, another design. Or the change did not introduce it.
+- "confirm": the code is used as intended, with ordinary inputs, load and failures, and the result is wrong: bad output, lost or duplicated data, a crash, a deadlock, a leak, or access that should be denied. Breaking a rule that the code, its comments or its callers state is also a confirm.
+
+Where the finding relies on code you are not shown, take its description of that code as true. Severity and confident wording are no evidence. When you are torn between minor and confirm, ask whether the author would fix it before merging: if so, confirm.
+
+Respond with only a JSON object: {"reason": "one or two sentences", "verdict": "confirm", "minor" or "refute"}.`
+
+const confirmTask = `
 
 Read the code and decide whether the finding is correct: the problem it describes exists in this code and matters.
 - Refute it when the code does not do what the finding claims, the problem is handled in the code shown, or the claim rests on an assumption the code contradicts.
@@ -51,16 +69,28 @@ var confirmOutput = &providers.Output{
 	}},
 }
 
-// ConfirmUse records the second-opinion check of blocking findings.
+// confirmAllOutput is the same for confirmAllSystemPrompt. The reason comes
+// first, so that the verdict follows from it.
+var confirmAllOutput = &providers.Output{
+	Name:        "verdict",
+	Description: "Whether the review finding is correct and worth reporting.",
+	Schema: &providers.Schema{Type: "object", Properties: []providers.Property{
+		{Name: "reason", Schema: &providers.Schema{Type: "string"}},
+		{Name: "verdict", Schema: &providers.Schema{Type: "string", Enum: []string{"confirm", "minor", "refute"}}},
+	}},
+}
+
+// ConfirmUse records the second-opinion check of findings: the blocking ones
+// (confirmBlocking) or all of them (confirm).
 type ConfirmUse struct {
 	Reviewer Reviewer `json:"reviewer"`
-	// Checked is how many blocking findings were checked; Refuted how many
+	// Checked is how many findings were checked; Refuted how many
 	// of them were discarded. Failed checks keep their finding.
 	Checked int `json:"checked"`
 	Refuted int `json:"refuted"`
 	Failed  int `json:"failed,omitempty"`
-	// Unchecked is the blocking findings not checked, and kept as they
-	// are: over maxConfirmations, or in a file too large to send whole
+	// Unchecked is the findings left unchecked, and kept as they
+	// are: over the limit of checks, or in a file too large to send whole
 	// whose code at the finding could not be located.
 	Unchecked int `json:"unchecked,omitempty"`
 }
@@ -70,37 +100,60 @@ type verdict struct {
 	Reason  string `json:"reason"`
 }
 
-// confirmBlocking asks cfg.ConfirmBlocking's model for a second opinion on
-// each finding at or above failOn, the ones that block the agent. A refuted
+// confirmation is a configured second opinion: whom to ask, and about what.
+type confirmation struct {
+	setting, spec string
+	system        string
+	output        *providers.Output
+	limit         int
+	applies       func(Finding) bool
+}
+
+// confirmationFor is the second opinion cfg asks for; ok is false for none.
+func confirmationFor(cfg config.Config) (c confirmation, ok bool) {
+	switch {
+	case cfg.Confirm != "":
+		return confirmation{"confirm", cfg.Confirm, confirmAllSystemPrompt, confirmAllOutput, maxConfirmationsAll,
+			func(Finding) bool { return true }}, true
+	case cfg.ConfirmBlocking != "" && cfg.FailOn != "" && cfg.FailOn != "none":
+		return confirmation{"confirmBlocking", cfg.ConfirmBlocking, confirmSystemPrompt, confirmOutput, maxConfirmations,
+			func(f Finding) bool { return MeetsThreshold(f.Severity, cfg.FailOn) }}, true
+	}
+	return confirmation{}, false
+}
+
+// confirmFindings asks a second model about each finding the configuration
+// wants checked: all of them, or those that block the agent. A refuted
 // finding is discarded with the model's reason; one whose check fails is
 // kept, since a broken check must not wave a real problem through. Verdicts
 // are cached by the finding and the code shown with it, so a re-review of
 // the same code does not pay again. The calls and tokens are added to cov.
-func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, cov *Coverage) ([]Finding, []Discard, error) {
-	if cfg.ConfirmBlocking == "" || cfg.FailOn == "" || cfg.FailOn == "none" {
+func confirmFindings(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, cov *Coverage) ([]Finding, []Discard, error) {
+	want, ok := confirmationFor(cfg)
+	if !ok {
 		return findings, nil, nil
 	}
-	var blocking []int
+	var chosen []int
 	for i, f := range findings {
-		if MeetsThreshold(f.Severity, cfg.FailOn) {
-			blocking = append(blocking, i)
+		if f.Category == CategoryIntent {
+			continue // the checker is not shown what was asked for
+		}
+		if want.applies(f) {
+			chosen = append(chosen, i)
 		}
 	}
-	if len(blocking) == 0 {
+	if len(chosen) == 0 {
 		return findings, nil, nil
 	}
-	providerName, model, err := parseModelSpec(cfg.ConfirmBlocking)
+	providerName, model, err := parseModelSpec(want.spec)
 	if err != nil {
-		return nil, nil, fmt.Errorf("confirmBlocking: %w", err)
+		return nil, nil, fmt.Errorf("%s: %w", want.setting, err)
 	}
 	checker, err := newProvider(providerName, model)
 	if err != nil {
-		return nil, nil, fmt.Errorf("confirmBlocking: creating provider: %w", err)
+		return nil, nil, fmt.Errorf("%s: creating provider: %w", want.setting, err)
 	}
-	rc, cerr := cache.New(cfg.CacheEnabled(), cfg.Cache.Dir, cfg.Cache.TTLSeconds)
-	if cerr != nil {
-		rc, _ = cache.New(false, "", 0)
-	}
+	ask := newAsker(Reviewer{Provider: providerName, Model: model}, checker, cfg, confirmConcurrency)
 
 	// The model is shown what the reviewer was: the redacted diff.
 	text, _, _, _ := redactDiff(diff.Diff, diff.Files, cfg)
@@ -109,78 +162,52 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 		sections[diffutil.PathFromSection(s)] += s
 	}
 
+	guidelines := (*Rules)(nil).with(guidelinesFor(diff, cfg))
+
 	use := &ConfirmUse{Reviewer: Reviewer{Provider: providerName, Model: model}}
-	if len(blocking) > maxConfirmations {
-		use.Unchecked = len(blocking) - maxConfirmations
-		blocking = blocking[:maxConfirmations] // findings come most severe first
+	if len(chosen) > want.limit {
+		use.Unchecked = len(chosen) - want.limit
+		chosen = chosen[:want.limit] // findings come most severe first
 	}
 
 	type result struct {
+		answer
 		v         verdict
-		ok        bool
-		calls     int
-		resp      providers.ReviewResponse
 		unlocated bool // the code could not be located; not checked
 	}
-	results := make([]result, len(blocking))
+	results := make([]result, len(chosen))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, confirmConcurrency)
-	shared := throttleFrom(ctx)
-	maxOut := confirmMaxTokens(cfg.ReasoningEffort)
-	for n, i := range blocking {
+	for n, i := range chosen {
 		wg.Add(1)
 		go func(n int, f Finding) {
 			defer wg.Done()
 			user, code, located := confirmPrompt(f, sections[findingPath(f)])
 			if !located {
-				results[n] = result{unlocated: true}
+				results[n].unlocated = true
 				return
 			}
 			if cfg.ShouldRedactSecrets() {
 				user = redact.Secrets(user) // the finding's own text too
 				code = redact.Secrets(code)
 			}
-			key := cache.BuildCacheKey(providerName, model,
-				fmt.Sprintf("confirm=%d,effort=%s\n%s\x00%s", confirmVersion, cfg.ReasoningEffort, confirmSystemPrompt, user))
-			if cached, hit := rc.Get(key); hit {
-				if v, ok := parseVerdict(cached); ok {
-					results[n] = result{v: v, ok: true}
-					return
+			// A finding can rest on a rule of the repository, which the
+			// code alone would refute.
+			system := want.system + guidelinesSection(guidelines, []string{findingPath(f)})
+			r := &results[n]
+			r.answer = ask.ask(ctx, question{
+				kind:      fmt.Sprintf("confirm=%d", confirmVersion),
+				system:    system,
+				user:      user,
+				prefix:    code,
+				maxTokens: confirmMaxTokens(cfg.ReasoningEffort),
+				output:    want.output,
+			}, func(content string) (err error) {
+				r.v, err = parseVerdict(content)
+				if err == nil && r.v.Verdict == "minor" && want.setting != "confirm" {
+					err = errors.New("minor is not an answer to whether a finding is correct")
 				}
-			}
-			// Only acquire provider concurrency slots on cache misses.
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-			if shared != nil {
-				if !shared.acquire(ctx) {
-					return
-				}
-				defer shared.release()
-			}
-			if shared != nil && shared.limiter != nil {
-				if err := shared.limiter.Wait(ctx); err != nil {
-					return
-				}
-			}
-			resp, err := checker.Review(ctx, providers.ReviewRequest{
-				SystemPrompt: confirmSystemPrompt,
-				UserPrompt:   user,
-				MaxTokens:    maxOut,
-				Effort:       cfg.ReasoningEffort,
-				Output:       confirmOutput,
-				CacheKey:     promptCacheKey(confirmSystemPrompt + "\x00" + code),
+				return err
 			})
-			r := result{calls: providers.CallsOf(resp), resp: resp}
-			if err == nil {
-				if r.v, r.ok = parseVerdict(resp.Content); r.ok {
-					_ = rc.Put(key, resp.Content)
-				}
-			}
-			results[n] = r
 		}(n, findings[i])
 	}
 	wg.Wait()
@@ -188,36 +215,35 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 		return nil, nil, err
 	}
 
-	var usage usageLedger
 	refuted := map[int]string{}
-	for n, i := range blocking {
+	for n, i := range chosen {
 		r := results[n]
 		if r.unlocated {
 			use.Unchecked++
 			continue
 		}
-		cov.LLMCalls += r.calls
-		usage.add(r.resp.Provider, r.resp.Model, r.resp.Usage)
+		cov.charge(cfg, r.answer)
 		if !r.ok {
 			use.Failed++
 			continue
 		}
 		use.Checked++
-		if r.v.Verdict == "refute" {
+		switch r.v.Verdict {
+		case "refute":
 			use.Refuted++
-			refuted[i] = r.v.Reason
+			refuted[i] = fmt.Sprintf("refuted by %s: %s", want.spec, r.v.Reason)
+		case "minor":
+			use.Refuted++
+			refuted[i] = fmt.Sprintf("minor according to %s: %s", want.spec, r.v.Reason)
 		}
 	}
-	tokens := usage.list()
-	priceTokens(tokens, cfg.Prices)
-	cov.Tokens = mergeTokens(cov.Tokens, tokens)
 	cov.Confirm = use
 
 	kept := make([]Finding, 0, len(findings))
 	var discarded []Discard
 	for i, f := range findings {
 		if reason, ok := refuted[i]; ok {
-			discarded = append(discarded, Discard{Finding: f, Reason: fmt.Sprintf("refuted by %s: %s", cfg.ConfirmBlocking, reason)})
+			discarded = append(discarded, Discard{Finding: f, Reason: reason, Refuted: true})
 			continue
 		}
 		kept = append(kept, f)
@@ -357,20 +383,17 @@ func lineOffset(section string, line int) int {
 	return -1
 }
 
-// parseVerdict reads a verdict object, fenced or not. ok is false for
-// anything else, including a verdict that is neither confirm nor refute.
-func parseVerdict(content string) (verdict, bool) {
-	content = strings.TrimSpace(content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
+// parseVerdict reads a verdict object, fenced or not. Anything else is an
+// error, including a verdict that is none of confirm, refute and minor.
+func parseVerdict(content string) (verdict, error) {
 	var v verdict
-	if json.Unmarshal([]byte(strings.TrimSpace(content)), &v) != nil {
-		return verdict{}, false
+	if err := json.Unmarshal([]byte(unfence(content)), &v); err != nil {
+		return verdict{}, err
 	}
 	v.Verdict = strings.ToLower(strings.TrimSpace(v.Verdict))
-	if v.Verdict != "confirm" && v.Verdict != "refute" {
-		return verdict{}, false
+	switch v.Verdict {
+	case "confirm", "refute", "minor":
+		return v, nil
 	}
-	return v, true
+	return verdict{}, fmt.Errorf("unknown verdict %q", v.Verdict)
 }

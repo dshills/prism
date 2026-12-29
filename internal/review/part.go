@@ -27,6 +27,7 @@ const (
 type part struct {
 	diff       string
 	files      []string
+	related    string   // related code, shown to every half
 	note       string   // base note (e.g. part position), invariant across splits
 	splitOther []string // files moved into sibling halves on truncation splits
 }
@@ -80,8 +81,8 @@ func (r *partReviewer) review(ctx context.Context, p part, depth int) (partResul
 			res.splits++
 			fa, fb := filesOf(a), filesOf(b)
 			for _, half := range []part{
-				{diff: a, files: fa, note: p.note, splitOther: appendUniqueStrings(p.splitOther, fb)},
-				{diff: b, files: fb, note: p.note, splitOther: appendUniqueStrings(p.splitOther, fa)},
+				{diff: a, files: fa, related: p.related, note: p.note, splitOther: appendUniqueStrings(p.splitOther, fb)},
+				{diff: b, files: fb, related: p.related, note: p.note, splitOther: appendUniqueStrings(p.splitOther, fa)},
 			} {
 				got, err := r.review(ctx, half, depth+1)
 				res.add(got)
@@ -115,7 +116,7 @@ func (r *partReviewer) ask(ctx context.Context, p part, maxTokens int) (partResu
 	if r.sharedSys != "" {
 		sysPr = r.sharedSys
 	}
-	userPr += r.sharedInventory + p.note + splitNote(p.splitOther, p.files)
+	userPr += p.related + r.sharedInventory + p.note + splitNote(p.splitOther, p.files)
 
 	cacheKey := promptCacheKey(sysPr)
 	start := time.Now()

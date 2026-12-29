@@ -26,13 +26,17 @@ func resetFlags() {
 	flagOut = ""
 	flagFailOn = ""
 	flagMinSeverity = ""
+	flagIntent = ""
 	flagReasoningEffort = ""
 	flagConfirmBlocking = ""
+	flagConfirm = ""
 	flagMaxFindings = 0
 	flagRules = ""
 	flagBaseline = ""
 	flagFallback = ""
 	flagNoAutoExclude = false
+	flagNoRepoRules = false
+	flagNoRelatedCode = false
 	flagNoFunctionContext = false
 	flagSince, flagOnlyNew, priorReview = "", false, nil
 	flagNoRedact = false
