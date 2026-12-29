@@ -54,6 +54,15 @@ prism review staged --format json --slim --since last --only-new --fail-on high
 - `--min-severity` tells the model not to spend output tokens writing findings below your threshold.
 - `--since last --only-new` keeps follow-up reviews focused on regressions rather than repeating already-seen findings.
 
+## Coding agent hook (automatic)
+
+Review what a coding agent did when it says it is finished, so it fixes high findings before you look:
+
+```bash
+prism hook install --agent claude              # this repository
+prism hook install --agent codex --scope user  # every project
+```
+
 ## Pre-commit hook (automatic)
 
 The most seamless integration — every commit gets reviewed, whether you or Claude Code made the changes:

@@ -25,13 +25,29 @@ var (
 
 var hookCmd = &cobra.Command{
 	Use:   "hook",
-	Short: "Manage git pre-commit hook",
+	Short: "Manage the git pre-commit hook and coding agents' hooks",
 }
 
 var hookInstallCmd = &cobra.Command{
 	Use:   "install",
-	Short: "Install prism as a git pre-commit hook",
+	Short: "Install prism as a git pre-commit hook, or with --agent in a coding agent",
+	Long: `Install prism as a git pre-commit hook, which reviews what is staged.
+
+With --agent claude or --agent codex, install it in that coding agent's hooks
+instead: when the agent finishes, prism reviews its change and sends it back
+to work for findings at or above --fail-on. --scope says where: project
+(.claude/settings.json or .codex/hooks.json, shared through the repository),
+local (.claude/settings.local.json, Claude Code only) or user (every
+project).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if hookAgent != "" {
+			for _, f := range []string{"format", "max-findings"} {
+				if cmd.Flags().Changed(f) {
+					return fmt.Errorf("--%s applies to the git hook, not to --agent", f)
+				}
+			}
+			return installAgentHook(cmd.Context(), cmd.OutOrStdout())
+		}
 		// The hook lets a commit through when prism fails, so a bad setting in
 		// it would turn the gate off for good.
 		if err := cmp.Or(config.CheckFormat(hookFormat), config.CheckFailOn(hookFailOn)); err != nil {
@@ -80,8 +96,11 @@ var hookInstallCmd = &cobra.Command{
 
 var hookUninstallCmd = &cobra.Command{
 	Use:   "uninstall",
-	Short: "Remove prism pre-commit hook",
+	Short: "Remove prism pre-commit hook, or with --agent prism's hooks in a coding agent",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if hookAgent != "" {
+			return uninstallAgentHook(cmd.Context(), cmd.OutOrStdout())
+		}
 		hookPath, err := getHookPath()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -203,6 +222,10 @@ func removePrismSection(existing string) string {
 func init() {
 	hookCmd.AddCommand(hookInstallCmd)
 	hookCmd.AddCommand(hookUninstallCmd)
+	for _, c := range []*cobra.Command{hookInstallCmd, hookUninstallCmd} {
+		c.Flags().StringVar(&hookAgent, "agent", "", "Coding agent to use instead of git: claude or codex")
+		c.Flags().StringVar(&hookScope, "scope", "project", "With --agent, whose hooks: project, local or user")
+	}
 	hookInstallCmd.Flags().StringVar(&hookFailOn, "fail-on", "high", "Fail on severity threshold (none, low, medium, high)")
 	hookInstallCmd.Flags().StringVar(&hookFormat, "format", "text", "Output format (text, json, markdown, sarif)")
 	hookInstallCmd.Flags().IntVar(&hookMaxFindings, "max-findings", 10, "Maximum number of findings")

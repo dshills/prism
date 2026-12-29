@@ -83,6 +83,9 @@ prism review range origin/main..HEAD --format sarif --out prism.sarif --fail-on 
 # Install/uninstall the git pre-commit hook (respects core.hooksPath)
 prism hook install
 prism hook uninstall
+
+# Review each change when Claude Code or Codex finishes, and send it back for high findings
+prism hook install --agent claude
 ```
 
 ### GitHub PR Reviews

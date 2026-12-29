@@ -30,6 +30,7 @@ Back to [README](../README.md).
 | `prism eval` | Compare models on the built-in corpus of seeded bugs (`--models`, `--efforts`, `--runs`, `--dry-run`, `--list-cases`); see [Choosing a Model](eval.md) |
 | `prism hook install` | Install git pre-commit hook, where git looks for it (`core.hooksPath` included; `--fail-on`, `--format`, `--max-findings`) |
 | `prism hook uninstall` | Remove git pre-commit hook |
+| `prism hook install --agent claude\|codex` | Review each change when the coding agent finishes (`--scope`, `--fail-on`); `hook uninstall --agent` removes it. See [Coding Agent Hooks](#coding-agent-hooks) |
 | `prism version` | Print version |
 
 ## Review Flags
@@ -75,6 +76,22 @@ A setting prism can't use fails the run with exit 2 before any model is called, 
 ### Pre-Commit Hook
 
 `prism hook install` adds a section to the repository's pre-commit hook, keeping what the hook already does, and `prism hook uninstall` removes only that section. The hook runs `prism review staged --fail-on high --format text --max-findings 10`; the flags of `hook install` change those three. A commit is blocked only by findings (exit 1). When the review itself fails, the hook prints a warning and lets the commit through.
+
+### Coding Agent Hooks
+
+`prism hook install --agent claude` (or `codex`) makes prism review each change when the coding agent says it is finished, before you look at it. Findings at or above `--fail-on` (default `high`) send the agent back to work with the finding's text.
+
+| Flag | Meaning |
+|------|---------|
+| `--agent claude\|codex` | The agent to install in |
+| `--scope project` (default) | `.claude/settings.json` or `.codex/hooks.json`, shared through the repository. Does nothing for people without prism |
+| `--scope local` | `.claude/settings.local.json` (Claude Code only) |
+| `--scope user` | `~/.claude/settings.json` or `~/.codex/hooks.json`, for every project |
+| `--fail-on` | `low`, `medium` or `high` |
+
+The rest of the file is kept, and `prism hook uninstall --agent …` removes only prism's entries. Codex runs a new hook only after you trust it with `/hooks`.
+
+What is reviewed is everything since the session began or was last reviewed clean: commits, uncommitted changes and new files, including edits you make meanwhile. A turn that changes nothing costs nothing. Each finding is raised once per session: the agent fixes it or says why it is wrong, and you are told what stayed open. The agent is sent back at most three times in a row (`--max-rounds` of `prism hook run`, the command the agent runs). When a review fails or takes over nine minutes (`--timeout`), the agent finishes as usual and you see why the change was not reviewed.
 
 ### Mode-Specific Flags
 

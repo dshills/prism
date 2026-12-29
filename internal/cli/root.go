@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -48,6 +49,9 @@ func Run() int {
 
 	if err := rootCmd.Execute(); err != nil {
 		// Cobra already prints the error
+		if errors.Is(err, errNotBlocking) {
+			return ExitRuntimeError
+		}
 		return ExitUsageError
 	}
 

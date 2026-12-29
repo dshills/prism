@@ -786,3 +786,23 @@ func gitOutputCtx(ctx context.Context, args ...string) (string, error) {
 	}
 	return string(out), nil
 }
+
+// SessionBase is the revision a working session's change is compared with:
+// base while it is still part of HEAD's history, else HEAD (no base yet, or
+// the session moved to another branch or rewrote its commits). In a
+// repository without commits it is the empty tree.
+func SessionBase(ctx context.Context, base string) (string, error) {
+	head, err := gitOutputCtx(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		empty, err := gitOutputCtx(ctx, "hash-object", "-t", "tree", os.DevNull)
+		return strings.TrimSpace(empty), err
+	}
+	head = strings.TrimSpace(head)
+	if base == "" || checkRevision(base) != nil {
+		return head, nil
+	}
+	if _, err := gitOutputCtx(ctx, "merge-base", "--is-ancestor", base, head); err != nil {
+		return head, nil
+	}
+	return base, nil
+}
