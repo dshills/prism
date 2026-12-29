@@ -178,6 +178,10 @@ func TestOwn(t *testing.T) {
 		"wrapper prism hook run":                                                        false,
 		"myprism hook run":                                                              false,
 		"prism hook run --fail-on high; notify":                                         false,
+		"prism hook run $(notify)":                                                      false,
+		"prism hook run `notify`":                                                       false,
+		"prism hook run\nnotify":                                                        false,
+		"$HOME/go/bin/prism hook run --no-intent":                                       true,
 		"prism hook run && notify":                                                      false,
 		"echo a; prism hook run":                                                        false,
 	} {

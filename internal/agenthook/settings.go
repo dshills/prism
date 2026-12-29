@@ -13,7 +13,7 @@ const Command = "prism hook run"
 // own matches the commands that run prism's hook: by itself, by its path, or
 // behind a check that it is installed. A command that only mentions it, or
 // does more, is someone else's.
-var own = regexp.MustCompile(`^\s*(?:if [^;]*; then )?(?:[^\s;|&]*/)?prism hook run(?:\s[^;|&]*)?(?:; fi\s*)?$`)
+var own = regexp.MustCompile(`^\s*(?:if command -v prism >/dev/null 2>&1; then )?(?:[\w.~$/-]*/)?prism hook run(?: +[\w.=-]+)*(?:; fi)?\s*$`)
 
 // timeoutSeconds is how long the agent waits for prism at each event.
 const timeoutSeconds = 600
