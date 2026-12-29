@@ -547,7 +547,7 @@ The glob matching already exists in `diffutil`. For each chunk, the prompt build
 
 **Problem:** #21 checks only blocking findings, and nothing measured whether a checker helps.
 
-**Status:** Done. `--confirm provider:model`, and `prism eval` scores a reviewer and checker pair against the same reviews without the checker. Measured on 2026-12-29 with two models checking each other: 1 of 327 findings refuted, no score changed (docs/eval.md). **Open:** the checker is told to confirm whenever it can't tell, which may be too lenient.
+**Status:** Done. `--confirm provider:model`, and `prism eval` scores a reviewer and checker pair against the same reviews without the checker. Asking only whether findings were correct refuted 1 of 327, since the extra ones are mostly true but not worth fixing. The check now drops those too: 38 of 356, precision up 4 to 6 points for the two models tried (docs/eval.md).
 
 ### 30. Review by the repository's own guidelines (DONE)
 

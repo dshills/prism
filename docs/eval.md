@@ -87,7 +87,7 @@ Additional models evaluated on `v0.10.0` through OpenRouter (`--runs 1`, `--para
 
 ### Checkers and Related Code
 
-Run on 2026-12-29 through OpenRouter at default reasoning effort, on the full corpus with the context cases (`--runs 2`, `--parallel 12`): 80 reviews and 90 seeded bugs per row, with false positives counted across 8 control reviews. In the `--confirm` rows, each model's findings were checked by the other. The checks refuted 1 of 327 findings, which changed no score. They ran on the same reviews as the plain rows, whose cost was not measured separately. Related code is on by default since; "plain" is `--no-related-code`.
+Run on 2026-12-29 through OpenRouter at default reasoning effort, on the full corpus with the context cases (`--runs 2`, `--parallel 12`): 80 reviews and 90 seeded bugs per row, with false positives counted across 8 control reviews. In the `--confirm` rows, each model's findings were checked by the other. The checks, which then asked only whether a finding was correct, refuted 1 of 327 and changed no score. They ran on the same reviews as the plain rows, whose cost was not measured separately. Related code is on by default since; "plain" is `--no-related-code`.
 
 | Model | Setting | F1 | Bugs caught | Precision | Easy | Hard | Context | False positives | Cost per review |
 |---|---|---|---|---|---|---|---|---|---|
@@ -108,3 +108,14 @@ The context cases again (`--tier context --runs 4`): 24 reviews and 20 seeded bu
 | `openai/gpt-6.1-terra` | related code | 20/20 | 0 | $0.0024 |
 
 The context tier has only 5 bugs, in small repositories, and was written along with related code. One of them, `context-evict-lock`, was caught in every round of the second table without related code too.
+
+`--confirm` has since also turned down findings that are true but not worth fixing. The new check was run on the findings saved from the related code rows above: 80 reviews and 90 seeded bugs per row, with 8 control reviews. It dropped 38 of 356 findings. The 3 catches lost were findings about nil values that had been credited with a nearby seeded bug.
+
+| Model | Checker | F1 | Bugs caught | Precision | False positives | Dropped | Checks' cost per review |
+|---|---|---|---|---|---|---|---|
+| `openai/gpt-6-luna-pro` | none | 0.85 | 88/90 | 75% | 7 | — | — |
+| `openai/gpt-6-luna-pro` | `gpt-6.1-terra` | 0.87 | 85/90 | 80% | 2 | 17/125 | $0.0029 |
+| `openai/gpt-6.1-terra` | none | 0.59 | 90/90 | 42% | 13 | — | — |
+| `openai/gpt-6.1-terra` | `gpt-6-luna-pro` | 0.63 | 90/90 | 46% | 13 | 21/231 | $0.0023 |
+
+The check was written after reading the findings of the first of the two runs. It dropped 21 of the 177 findings in that run, and 17 of the 179 in the other.
