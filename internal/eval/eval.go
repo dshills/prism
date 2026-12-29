@@ -203,7 +203,7 @@ type Report struct {
 	GeneratedAt time.Time `json:"generatedAt"`
 	Cases       []Case    `json:"cases"`
 	Runs        int       `json:"runs"`
-	RelatedCode bool      `json:"relatedCode,omitempty"`
+	RelatedCode bool      `json:"relatedCode"`
 	// Summaries are ranked by F1, then bugs caught, precision, fewest false
 	// positives and failures, then cheapest.
 	Summaries []Summary `json:"summaries"`
@@ -311,7 +311,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		}
 	}
 
-	opts.Config.RelatedCode = opts.RelatedCode
+	opts.Config.RelatedCode = config.Bool(opts.RelatedCode)
 	opts.Config.Prices = withCatalogPrices(ctx, opts.Config.Prices, opts.Specs)
 
 	type job struct {

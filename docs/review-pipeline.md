@@ -36,7 +36,7 @@ It costs input tokens: on this repository's recent history the diffs grow about 
 
 ## Related Code
 
-Some bugs can't be seen in the change: it passes dollars to a function that takes cents, or returns something its callers don't handle. `--related-code` (or `relatedCode: true`) looks up the names in the changed lines and adds excerpts from the rest of the repository to the prompt:
+Some bugs can't be seen in the change: it passes dollars to a function that takes cents, or returns something its callers don't handle. Prism looks up the names in the changed lines and adds excerpts from the rest of the repository to the prompt:
 
 - **Users of a changed signature**, a few lines around each use.
 - **Definitions of what the change uses**, with their comments. A field is shown with its struct.
@@ -46,7 +46,7 @@ Each part of the review gets at most 8 KB, for reference only: findings are stil
 
 The code comes from the tree the change leads to: the commit reviewed, the index for `staged`, or the working tree. `exclude`, `privacy.redactPaths` and secret redaction apply to it, and `--paths` doesn't, since the point is to look outside the change. A cached review is replayed only while its related code is the same. `coverage.relatedExcerpts` counts the excerpts.
 
-It is off by default. [The eval results](eval.md#checkers-and-related-code) show what it does for two models, and `prism eval --related-code` measures others. Snippets, codebase reviews and `prism github` don't use it.
+It is on by default. Turn it off with `relatedCode: false` or `--no-related-code`. [The eval results](eval.md#checkers-and-related-code) show what it does for two models. Snippets, codebase reviews and `prism github` don't use it.
 
 ## Language Guidance
 

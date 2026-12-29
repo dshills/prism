@@ -180,12 +180,12 @@ func (r *Report) failures() []string {
 }
 
 func (r *Report) intro() string {
-	with := ""
-	if r.RelatedCode {
-		with = ", with related code"
+	without := ""
+	if !r.RelatedCode {
+		without = ", without related code"
 	}
 	return fmt.Sprintf("%d cases, %d seeded bugs, %d run(s) of each%s, %s.",
-		len(r.Cases), r.Bugs(), r.Runs, with, r.GeneratedAt.Local().Format("2006-01-02 15:04"))
+		len(r.Cases), r.Bugs(), r.Runs, without, r.GeneratedAt.Local().Format("2006-01-02 15:04"))
 }
 
 const notes = "Models are ranked by F1, which combines bugs caught (recall) with precision. " +

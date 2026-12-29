@@ -62,7 +62,7 @@ IDs are fingerprints of `path + category + normalized evidence + enclosing decla
 
 ### Related code
 
-With `relatedCode` (off by default), `internal/related` finds the declarations changed lines use and the users of changed declarations, by text search and per-language patterns (`declare.go`). `gitctx.ReviewedTree` searches and reads the tree the change leads to, `internal/review/relatedcode.go` puts up to 8 KB in each part's user prompt, and the text is part of the cache keys. Failing to find any never fails a review.
+With `relatedCode` (on by default), `internal/related` finds the declarations changed lines use and the users of changed declarations, by text search and per-language patterns (`declare.go`). `gitctx.ReviewedTree` searches and reads the tree the change leads to, `internal/review/relatedcode.go` puts up to 8 KB in each part's user prompt, and the text is part of the cache keys. Failing to find any never fails a review.
 
 ### Intent
 

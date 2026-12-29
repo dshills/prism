@@ -16,19 +16,19 @@ import (
 )
 
 var (
-	flagEvalModels   string
-	flagEvalEfforts  string
-	flagEvalConfirm  string
-	flagEvalRelated  bool
-	flagEvalCases    string
-	flagEvalTier     string
-	flagEvalRuns     int
-	flagEvalParallel int
-	flagEvalFormat   string
-	flagEvalOut      string
-	flagEvalDryRun   bool
-	flagEvalTimeout  time.Duration
-	flagEvalList     bool
+	flagEvalModels    string
+	flagEvalEfforts   string
+	flagEvalConfirm   string
+	flagEvalNoRelated bool
+	flagEvalCases     string
+	flagEvalTier      string
+	flagEvalRuns      int
+	flagEvalParallel  int
+	flagEvalFormat    string
+	flagEvalOut       string
+	flagEvalDryRun    bool
+	flagEvalTimeout   time.Duration
+	flagEvalList      bool
 )
 
 var evalCmd = &cobra.Command{
@@ -45,7 +45,7 @@ Models are provider:model, optionally @effort:
 Cases are tiered: easy ones are small changes with well-known bugs, hard
 ones need subtle semantics, a bug that spans files, or finding one bug in a
 large diff, and context ones can only be told from code the diff does not
-show (see --related-code). --tier runs one tier; the report scores each.
+show (see --no-related-code). --tier runs one tier; the report scores each.
 
 A model written provider:model+provider:model has its findings checked by the
 second one, as "prism review --confirm" does. The report then also says how
@@ -72,7 +72,7 @@ func init() {
 	f.StringVar(&flagEvalModels, "models", "", "Models to compare, comma-separated: provider:model[@effort] (default: the configured one)")
 	f.StringVar(&flagEvalEfforts, "efforts", "", "Efforts to try each model without an @effort at, comma-separated (none, minimal, low, medium, high, xhigh, max, default)")
 	f.StringVar(&flagEvalConfirm, "confirm", "", "provider:model that checks the findings of each model given without a +checker, as --confirm does in a review")
-	f.BoolVar(&flagEvalRelated, "related-code", false, "Review with code from outside the change shown, as --related-code does in a review")
+	f.BoolVar(&flagEvalNoRelated, "no-related-code", false, "Review without code from outside the change, as --no-related-code does in a review")
 	f.StringVar(&flagEvalCases, "cases", "", "Case IDs to run, comma-separated (default: all; see --list-cases)")
 	f.StringVar(&flagEvalTier, "tier", "", "Only the cases of one tier: easy, hard or context (default: all)")
 	f.IntVar(&flagEvalRuns, "runs", 1, "Reviews of each case by each model; more runs average out a model's variance")
@@ -169,7 +169,7 @@ func runEval(cmd *cobra.Command, _ []string) error {
 		Parallel: flagEvalParallel,
 		Timeout:  flagEvalTimeout,
 
-		RelatedCode: flagEvalRelated,
+		RelatedCode: !flagEvalNoRelated,
 		Config:      cfg,
 		Progress: func(done, total int, r eval.Result) {
 			_, _ = fmt.Fprintf(os.Stderr, "[%d/%d] %s\n", done, total, progressLine(r))

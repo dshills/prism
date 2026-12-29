@@ -86,8 +86,9 @@ type ReviewOptions struct {
 	// (REVIEW.md, AGENTS.md, CLAUDE.md); nil means true.
 	RepoRules *bool
 	// RelatedCode shows the reviewer code from outside the change: the
-	// definitions of what it uses, and the users of what it alters.
-	RelatedCode     bool
+	// definitions of what it uses, and the users of what it alters. nil means
+	// true.
+	RelatedCode     *bool
 	CacheEnabled    *bool
 	CacheDir        string
 	CacheTTLSeconds int
@@ -278,8 +279,8 @@ func configFromOptions(opts ReviewOptions) config.Config {
 	if opts.Untracked != nil {
 		cfg.Untracked = config.Bool(*opts.Untracked)
 	}
-	if opts.RelatedCode {
-		cfg.RelatedCode = true
+	if opts.RelatedCode != nil {
+		cfg.RelatedCode = config.Bool(*opts.RelatedCode)
 	}
 	if opts.RepoRules != nil {
 		cfg.RepoRules = config.Bool(*opts.RepoRules)

@@ -61,7 +61,7 @@ All review subcommands (and `prism github`) accept these flags:
 | `--exclude` | Exclude file path globs (comma-separated) | `vendor/**`, `**/*.gen.go`, `**/dist/**` |
 | `--rules` | Rules file path | |
 | `--no-function-context` | Keep plain hunks instead of widening them to their enclosing functions | `false` |
-| `--related-code` | Show the model [code from elsewhere in the repository](review-pipeline.md#related-code) that the change uses, or that uses it | `false` |
+| `--no-related-code` | Do not show the model [code from elsewhere in the repository](review-pipeline.md#related-code) that the change uses, or that uses it | `false` |
 | `--no-untracked` | Leave out new files git does not track yet when reviewing the working tree | `false` |
 | `--no-repo-rules` | Do not give the reviewer [the repository's own guidelines](rules-and-triage.md#the-repositorys-own-guidelines) | `false` |
 | `--no-auto-exclude` | Review lockfiles, generated code, minified assets, snapshots and deletions too | `false` |
@@ -175,7 +175,7 @@ Example `config.json`:
   "untracked": true,
   "repoRules": true,
   "functionContext": true,
-  "relatedCode": false,
+  "relatedCode": true,
   "verifyFindings": true,
   "prices": {},
   "cache": {
@@ -208,7 +208,7 @@ Example `config.json`:
 | `PRISM_MAX_CONCURRENCY` | `maxConcurrency` — parallel LLM calls per review (0 = provider default) |
 | `PRISM_RATE_LIMIT_RPM` | `rateLimitRpm` — requests per minute cap (0 = provider default) |
 | `PRISM_FUNCTION_CONTEXT` | `functionContext` — widen hunks to their enclosing functions (default true) |
-| `PRISM_RELATED_CODE` | `relatedCode` — show the model code the change uses or that uses it (default false) |
+| `PRISM_RELATED_CODE` | `relatedCode` — show the model code the change uses or that uses it (default true) |
 | `PRISM_VERIFY_FINDINGS` | `verifyFindings` — check findings against the code before reporting them (default true) |
 | `PRISM_UNTRACKED` | `untracked` — review new files git does not track yet with the working tree (default true) |
 | `PRISM_REPO_RULES` | `repoRules` |

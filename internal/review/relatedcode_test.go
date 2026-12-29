@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/gitctx"
 )
 
@@ -44,10 +45,11 @@ func TestRelatedCode_InPromptAndCacheKey(t *testing.T) {
 		_, _ = Run(ctx, diff, cfg)
 		return strings.Join(m.prompts, "\n")
 	}
+	cfg.RelatedCode = config.Bool(false)
 	if p := review(); p == "" || strings.Contains(p, "RELATED CODE") {
-		t.Errorf("off by default: %s", p)
+		t.Errorf("turned off: %s", p)
 	}
-	cfg.RelatedCode = true
+	cfg.RelatedCode = nil
 	p := review()
 	if !strings.Contains(p, "helper.go, lines 3-4 (defines helper)") || !strings.Contains(p, "takes cents") || strings.Contains(p, secret) {
 		t.Errorf("prompt: %s", p)

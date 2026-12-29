@@ -28,7 +28,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
   Context cases look right in their diff. What makes them wrong is in a file the change doesn't touch: the unit a called function expects, a lock it takes itself, or what a caller relies on.
 
   `--tier easy|hard|context` runs one tier, and the report scores each tier.
-- **Related code:** `--related-code` reviews every case with [related code](review-pipeline.md#related-code) in the prompt. Run it with and without the flag to see what that does for a model.
+- **Related code:** cases are reviewed with [related code](review-pipeline.md#related-code) in the prompt, as reviews are by default. `--no-related-code` leaves it out. Run it both ways to see what that does for a model.
 - **Scoring:** a bug is caught when a finding near its line names it. Precision is the share of a model's findings on buggy cases that caught a seeded bug, so a model that flags everything ranks below one that flags what matters. Each finding counts toward at most one bug and each bug toward at most one finding, so precision never exceeds 100%. An incomplete review counts toward bugs caught and precision alike. The correct changes are controls, and a medium or high finding on one is a false positive.
 - **Report:** text by default, or `--format json|markdown` and `--out`. It has a table ranked by F1, which combines bugs caught (recall) with precision, so a model can't top it by flagging everything. Bugs caught, precision, false positives, time and cost each have their own column. Under the table are picks (the best overall, the one that caught the most bugs if that's another model, and the fastest and cheapest within 0.10 F1 of the best), the bugs each model missed, and any failed reviews. Progress goes to stderr.
 - **Cost:** what OpenRouter reports, `prices` or built-in prices, and for Wafer its catalog's prices. A model whose cost isn't known shows "—".
@@ -87,24 +87,24 @@ Additional models evaluated on `v0.10.0` through OpenRouter (`--runs 1`, `--para
 
 ### Checkers and Related Code
 
-Run on 2026-12-29 through OpenRouter at default reasoning effort, on the full corpus with the context cases (`--runs 2`, `--parallel 12`): 80 reviews and 90 seeded bugs per row, with false positives counted across 8 control reviews. In the `--confirm` rows, each model's findings were checked by the other. The checks refuted 1 of 327 findings, which changed no score. They ran on the same reviews as the plain rows, whose cost was not measured separately.
+Run on 2026-12-29 through OpenRouter at default reasoning effort, on the full corpus with the context cases (`--runs 2`, `--parallel 12`): 80 reviews and 90 seeded bugs per row, with false positives counted across 8 control reviews. In the `--confirm` rows, each model's findings were checked by the other. The checks refuted 1 of 327 findings, which changed no score. They ran on the same reviews as the plain rows, whose cost was not measured separately. Related code is on by default since; "plain" is `--no-related-code`.
 
 | Model | Setting | F1 | Bugs caught | Precision | Easy | Hard | Context | False positives | Cost per review |
 |---|---|---|---|---|---|---|---|---|---|
 | `openai/gpt-6-luna-pro` | plain | 0.73 | 83% | 65% | 48/50 | 26/30 | 1/10 | 5 | — |
 | `openai/gpt-6-luna-pro` | `--confirm` (`gpt-6.1-terra`) | 0.73 | 83% | 65% | 48/50 | 26/30 | 1/10 | 5 | $0.0053 |
-| `openai/gpt-6-luna-pro` | `--related-code` | 0.85 | 98% | 75% | 50/50 | 28/30 | 10/10 | 7 | $0.0029 |
+| `openai/gpt-6-luna-pro` | related code | 0.85 | 98% | 75% | 50/50 | 28/30 | 10/10 | 7 | $0.0029 |
 | `openai/gpt-6.1-terra` | plain | 0.59 | 92% | 44% | 50/50 | 30/30 | 3/10 | 13 | — |
 | `openai/gpt-6.1-terra` | `--confirm` (`gpt-6-luna-pro`) | 0.59 | 92% | 44% | 50/50 | 30/30 | 3/10 | 13 | $0.0087 |
-| `openai/gpt-6.1-terra` | `--related-code` | 0.59 | 100% | 42% | 50/50 | 30/30 | 10/10 | 13 | $0.0072 |
+| `openai/gpt-6.1-terra` | related code | 0.59 | 100% | 42% | 50/50 | 30/30 | 10/10 | 13 | $0.0072 |
 
 The context cases again (`--tier context --runs 4`): 24 reviews and 20 seeded bugs per row, with 4 control reviews.
 
 | Model | Setting | Bugs caught | False positives | Cost per review |
 |---|---|---|---|---|
 | `openai/gpt-6-luna-pro` | plain | 4/20 | 5 | $0.0013 |
-| `openai/gpt-6-luna-pro` | `--related-code` | 20/20 | 2 | $0.0016 |
+| `openai/gpt-6-luna-pro` | related code | 20/20 | 2 | $0.0016 |
 | `openai/gpt-6.1-terra` | plain | 6/20 | 4 | $0.0023 |
-| `openai/gpt-6.1-terra` | `--related-code` | 20/20 | 0 | $0.0024 |
+| `openai/gpt-6.1-terra` | related code | 20/20 | 0 | $0.0024 |
 
-The context tier has only 5 bugs, in small repositories, and was written along with `--related-code`. One of them, `context-evict-lock`, was caught in every round of the second table without related code too.
+The context tier has only 5 bugs, in small repositories, and was written along with related code. One of them, `context-evict-lock`, was caught in every round of the second table without related code too.

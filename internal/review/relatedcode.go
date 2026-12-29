@@ -19,7 +19,7 @@ const relatedCodeBytes = 8 << 10
 // it cannot be had, the review goes on without it.
 func relatedCode(ctx context.Context, diff gitctx.DiffResult, parts []string, cfg config.Config) (sections []string, excerpts int) {
 	sections = make([]string, len(parts))
-	if !cfg.RelatedCode {
+	if !cfg.ShouldRelatedCode() {
 		return sections, 0
 	}
 	tree, ok := gitctx.ReviewedTree(ctx, diff)

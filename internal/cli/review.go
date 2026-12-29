@@ -34,7 +34,7 @@ var (
 	flagNoFunctionContext bool
 	flagNoUntracked       bool
 	flagNoRepoRules       bool
-	flagRelatedCode       bool
+	flagNoRelatedCode     bool
 	flagProvider          string
 	flagModel             string
 	flagCompare           string
@@ -65,7 +65,7 @@ func addReviewFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&flagAllowIncomplete, "allow-incomplete", false, "Exit 0 even when part of the input was not reviewed (truncated diff, skipped commit or chunk)")
 	cmd.Flags().BoolVar(&flagNoFunctionContext, "no-function-context", false, "Keep plain hunks instead of widening them to their enclosing functions")
 	cmd.Flags().BoolVar(&flagNoUntracked, "no-untracked", false, "Leave out new files git does not track yet when reviewing the working tree")
-	cmd.Flags().BoolVar(&flagRelatedCode, "related-code", false, "Show the reviewer code from outside the change: definitions of what it uses, and users of what it alters")
+	cmd.Flags().BoolVar(&flagNoRelatedCode, "no-related-code", false, "Do not show the reviewer code from outside the change: definitions of what it uses, and users of what it alters")
 	cmd.Flags().BoolVar(&flagNoRepoRules, "no-repo-rules", false, "Do not give the reviewer the repository's own guidelines (REVIEW.md, AGENTS.md, CLAUDE.md)")
 	cmd.Flags().BoolVar(&flagNoAutoExclude, "no-auto-exclude", false, "Review lockfiles, generated code, minified assets, snapshots and deletions too")
 	cmd.Flags().BoolVar(&flagNoVerifyFindings, "no-verify-findings", false, "Report findings without checking their quoted evidence or Go compile claims against the code")
@@ -137,8 +137,8 @@ func buildOverrides() map[string]string {
 	if flagNoAutoExclude {
 		m["autoExclude"] = "false"
 	}
-	if flagRelatedCode {
-		m["relatedCode"] = "true"
+	if flagNoRelatedCode {
+		m["relatedCode"] = "false"
 	}
 	if flagNoRepoRules {
 		m["repoRules"] = "false"

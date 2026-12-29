@@ -559,7 +559,7 @@ The glob matching already exists in `diffutil`. For each chunk, the prompt build
 
 **Problem:** a wrong unit, a lock taken twice or a broken caller can't be seen in the diff.
 
-**Status:** Done. `--related-code`, off by default, and six `context` eval cases that need it. Measured on 2026-12-29: context bugs caught went from 10 of 40 to 40 of 40 across two models, with the rest of the corpus about level (docs/eval.md).
+**Status:** Done. On by default (`--no-related-code` turns it off), with six `context` eval cases that need it. Measured on 2026-12-29: context bugs caught went from 10 of 40 to 40 of 40 across two models, with the rest of the corpus about level (docs/eval.md).
 
 ---
 
