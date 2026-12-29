@@ -34,6 +34,20 @@ A plain diff shows three lines around each change, not the function it's in. The
 
 It costs input tokens: on this repository's recent history the diffs grow about 1.4× (unlimited widening would be 1.6×). Turn it off with `functionContext: false` or `--no-function-context`. It applies to `unstaged`, `staged`, `commit` and `range`; snippets and codebase reviews already show whole files.
 
+## Related Code
+
+Some bugs can't be seen in the change: it passes dollars to a function that takes cents, or returns something its callers don't handle. `--related-code` (or `relatedCode: true`) looks up the names in the changed lines and adds excerpts from the rest of the repository to the prompt:
+
+- **Users of a changed signature**, a few lines around each use.
+- **Definitions of what the change uses**, with their comments. A field is shown with its struct.
+- **Users of a function whose body changed**, if there is room.
+
+Each part of the review gets at most 8 KB, for reference only: findings are still about changed lines. Names are found by text search (`git grep`) and simple per-language patterns, not a compiler, so a name defined in many places is left out unless its package or module settles it. It covers Go, Python, JavaScript/TypeScript, Rust, Java, C/C++ and the like.
+
+The code comes from the tree the change leads to: the commit reviewed, the index for `staged`, or the working tree. `exclude`, `privacy.redactPaths` and secret redaction apply to it, and `--paths` doesn't, since the point is to look outside the change. A cached review is replayed only while its related code is the same. `coverage.relatedExcerpts` counts the excerpts.
+
+It is off by default because it costs input tokens, and what it does for accuracy hasn't been measured with paid runs yet. `prism eval --related-code` measures it. Snippets, codebase reviews and `prism github` don't use it.
+
 ## Language Guidance
 
 A generic review prompt misses language-specific bugs and flags idioms that aren't bugs. The system prompt adds guidance for the languages of the reviewed files: Go, Python, JavaScript/TypeScript, Rust, Java, C/C++, Shell and SQL. In multi-chunk reviews, every chunk shares one invariant system prompt carrying the union of language guidance across all files so provider prompt caches hit across chunks.

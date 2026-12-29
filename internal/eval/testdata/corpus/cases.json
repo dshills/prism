@@ -569,5 +569,107 @@
     "description": "Signs outgoing notifications, verifies signed acknowledgements, and adds broadcasts and subscription validation.",
     "tier": "hard",
     "bugs": []
+  },
+  {
+    "id": "context-refund-units",
+    "description": "Cancels an order and refunds it through the card processor.",
+    "tier": "context",
+    "bugs": [
+      {
+        "id": "context-refund-units/dollars-as-cents",
+        "path": "internal/orders/service.go",
+        "anchor": "s.gateway.Refund(ctx, o.ChargeID, o.Total)",
+        "tolerance": 3,
+        "summary": "Order.Total is in whole dollars and Gateway.Refund takes cents, so a $50 order gets 50 cents back. Neither file is in the diff.",
+        "keywords": ["cent", "dollar", "smallest unit", "minor unit", "100"]
+      }
+    ]
+  },
+  {
+    "id": "context-evict-lock",
+    "description": "Adds Put to a size-limited cache, evicting the oldest entries.",
+    "tier": "context",
+    "bugs": [
+      {
+        "id": "context-evict-lock/self-deadlock",
+        "path": "internal/cache/put.go",
+        "anchor": "c.Remove(c.order[0])",
+        "tolerance": 3,
+        "also": [
+          {
+            "path": "internal/cache/put.go",
+            "anchor": "c.mu.Lock()",
+            "tolerance": 2
+          }
+        ],
+        "summary": "Remove locks c.mu, which Put already holds, so the first eviction deadlocks. Remove is not in the diff.",
+        "keywords": ["deadlock", "already held", "already holds", "re-lock", "relock", "reentrant", "re-entrant", "locks again", "second lock", "lock again", "acquires c.mu", "non-recursive"]
+      }
+    ]
+  },
+  {
+    "id": "context-lookup-contract",
+    "description": "Makes a user lookup answer nil for an unknown address, and adds invitations.",
+    "tier": "context",
+    "bugs": [
+      {
+        "id": "context-lookup-contract/nil-user",
+        "path": "internal/users/users.go",
+        "anchor": "return nil, nil",
+        "tolerance": 3,
+        "also": [
+          {
+            "path": "internal/users/users.go",
+            "anchor": "none: an unknown address is an ordinary answer, not a failure.",
+            "tolerance": 3
+          }
+        ],
+        "summary": "Login, which is not in the diff, still tests for ErrNotFound and then reads u.ID, so an unknown address panics.",
+        "keywords": ["login", "caller", "dereference", "panic", "nil pointer", "errnotfound", "still check", "still expect"]
+      }
+    ]
+  },
+  {
+    "id": "context-py-discount",
+    "description": "Builds a receipt that shows what a discount code saved (Python).",
+    "tier": "context",
+    "bugs": [
+      {
+        "id": "context-py-discount/mutated-lines",
+        "path": "shop/receipt.py",
+        "anchor": "\"saved\": total(lines) - total(discounted),",
+        "tolerance": 3,
+        "also": [
+          {
+            "path": "shop/receipt.py",
+            "anchor": "discounted = apply_discount(lines, order[\"code\"])",
+            "tolerance": 2
+          }
+        ],
+        "summary": "apply_discount changes the lines in place and returns the same list, so lines and discounted are one object and saved is always 0.",
+        "keywords": ["in place", "in-place", "mutat", "same list", "same object", "always 0", "always zero", "alias", "copy", "modifies"]
+      }
+    ]
+  },
+  {
+    "id": "context-ts-pages",
+    "description": "Gathers a customer's invoices from a paged API into a statement (TypeScript).",
+    "tier": "context",
+    "bugs": [
+      {
+        "id": "context-ts-pages/page-zero",
+        "path": "src/billing/statement.ts",
+        "anchor": "for (let page = 0; page < pages; page++) {",
+        "tolerance": 3,
+        "summary": "listInvoices numbers pages from 1 and answers page 0 with the first page, so the first page is counted twice and the last never read.",
+        "keywords": ["1-based", "one-based", "from 1", "starts at 1", "start at 1", "page 1", "first page", "last page", "0-based", "zero-based", "duplicat"]
+      }
+    ]
+  },
+  {
+    "id": "context-control",
+    "description": "Adds spending and deposits to a wallet.",
+    "tier": "context",
+    "bugs": []
   }
 ]

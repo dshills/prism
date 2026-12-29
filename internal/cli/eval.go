@@ -19,6 +19,7 @@ var (
 	flagEvalModels   string
 	flagEvalEfforts  string
 	flagEvalConfirm  string
+	flagEvalRelated  bool
 	flagEvalCases    string
 	flagEvalTier     string
 	flagEvalRuns     int
@@ -43,7 +44,8 @@ Models are provider:model, optionally @effort:
 
 Cases are tiered: easy ones are small changes with well-known bugs, hard
 ones need subtle semantics, a bug that spans files, or finding one bug in a
-large diff. --tier runs one tier; the report scores each.
+large diff, and context ones can only be told from code the diff does not
+show (see --related-code). --tier runs one tier; the report scores each.
 
 A model written provider:model+provider:model has its findings checked by the
 second one, as "prism review --confirm" does. The report then also says how
@@ -70,8 +72,9 @@ func init() {
 	f.StringVar(&flagEvalModels, "models", "", "Models to compare, comma-separated: provider:model[@effort] (default: the configured one)")
 	f.StringVar(&flagEvalEfforts, "efforts", "", "Efforts to try each model without an @effort at, comma-separated (none, minimal, low, medium, high, xhigh, max, default)")
 	f.StringVar(&flagEvalConfirm, "confirm", "", "provider:model that checks the findings of each model given without a +checker, as --confirm does in a review")
+	f.BoolVar(&flagEvalRelated, "related-code", false, "Review with code from outside the change shown, as --related-code does in a review")
 	f.StringVar(&flagEvalCases, "cases", "", "Case IDs to run, comma-separated (default: all; see --list-cases)")
-	f.StringVar(&flagEvalTier, "tier", "", "Only the cases of one tier: easy or hard (default: both)")
+	f.StringVar(&flagEvalTier, "tier", "", "Only the cases of one tier: easy, hard or context (default: all)")
 	f.IntVar(&flagEvalRuns, "runs", 1, "Reviews of each case by each model; more runs average out a model's variance")
 	f.IntVar(&flagEvalParallel, "parallel", 4, "Reviews in flight at once (each provider's rate limits still apply)")
 	f.StringVar(&flagEvalFormat, "format", "text", "Output format: text, json or markdown")
@@ -159,7 +162,9 @@ func runEval(cmd *cobra.Command, _ []string) error {
 		Runs:     flagEvalRuns,
 		Parallel: flagEvalParallel,
 		Timeout:  flagEvalTimeout,
-		Config:   cfg,
+
+		RelatedCode: flagEvalRelated,
+		Config:      cfg,
 		Progress: func(done, total int, r eval.Result) {
 			_, _ = fmt.Fprintf(os.Stderr, "[%d/%d] %s\n", done, total, progressLine(r))
 		},
@@ -302,7 +307,7 @@ func listEvalCases(w io.Writer, tier string) error {
 		if c.Control() {
 			kind = "control"
 		}
-		if _, err := fmt.Fprintf(w, "%-22s %-5s %-9s %s\n", c.ID, c.TierName(), kind, c.Description); err != nil {
+		if _, err := fmt.Fprintf(w, "%-22s %-7s %-9s %s\n", c.ID, c.TierName(), kind, c.Description); err != nil {
 			return err
 		}
 	}

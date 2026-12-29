@@ -38,14 +38,15 @@ type Case struct {
 	ID          string `json:"id"`
 	Description string `json:"description"`
 	// Tier is "easy" (the default: a small change with a well-known bug)
-	// or "hard" (subtle semantics, a bug that spans files, or one needle in
-	// a large diff), so the two can be scored apart.
+	// "hard" (subtle semantics, a bug that spans files, or one needle in a
+	// large diff), or "context" (a bug only code outside the diff reveals),
+	// so each can be scored apart.
 	Tier string `json:"tier,omitempty"`
 	Bugs []Bug  `json:"bugs"`
 }
 
 // Tiers are the case tiers, easiest first.
-var Tiers = []string{"easy", "hard"}
+var Tiers = []string{"easy", "hard", "context"}
 
 // TierName is the case's tier, "easy" when unset.
 func (c Case) TierName() string {

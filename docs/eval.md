@@ -2,7 +2,7 @@
 
 Back to [README](../README.md).
 
-`prism eval` reviews a built-in corpus with each model and ranks them. The corpus has 31 changes holding 40 seeded bugs, in Go, Python and TypeScript, plus 3 correct changes. 25 of the bugs are easy and 15 are hard:
+`prism eval` reviews a built-in corpus with each model and ranks them. The corpus has 36 changes holding 45 seeded bugs, in Go, Python and TypeScript, plus 4 correct changes. 25 of the bugs are easy, 15 are hard and 5 need code the change doesn't show:
 
 ```bash
 prism eval --models openrouter:openai/gpt-6-luna-pro,openrouter:openai/gpt-6.1-terra,wafer:GLM-5.3@low
@@ -25,7 +25,10 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
   - checking code against its own documented rule;
   - finding one bug in a large, mostly correct diff.
 
-  `--tier easy|hard` runs one tier, and the report scores each tier.
+  Context cases look right in their diff. What makes them wrong is in a file the change doesn't touch: the unit a called function expects, a lock it takes itself, or what a caller relies on.
+
+  `--tier easy|hard|context` runs one tier, and the report scores each tier.
+- **Related code:** `--related-code` reviews every case with [related code](review-pipeline.md#related-code) in the prompt. Run it with and without the flag to see what that does for a model.
 - **Scoring:** a bug is caught when a finding near its line names it. Precision is the share of a model's findings on buggy cases that caught a seeded bug, so a model that flags everything ranks below one that flags what matters. Each finding counts toward at most one bug and each bug toward at most one finding, so precision never exceeds 100%. An incomplete review counts toward bugs caught and precision alike. The correct changes are controls, and a medium or high finding on one is a false positive.
 - **Report:** text by default, or `--format json|markdown` and `--out`. It has a table ranked by F1, which combines bugs caught (recall) with precision, so a model can't top it by flagging everything. Bugs caught, precision, false positives, time and cost each have their own column. Under the table are picks (the best overall, the one that caught the most bugs if that's another model, and the fastest and cheapest within 0.10 F1 of the best), the bugs each model missed, and any failed reviews. Progress goes to stderr.
 - **Cost:** what OpenRouter reports, `prices` or built-in prices, and for Wafer its catalog's prices. A model whose cost isn't known shows "—".
@@ -34,6 +37,8 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 - **Exit codes:** 0 when every review completed, 5 when some failed, 4 when all did.
 
 ## Benchmark Results
+
+These results predate the context cases, so they cover 34 of the corpus's 40 cases.
 
 `prism eval` runs from 2026-12-03 to 2026-12-11. Every model was reached through OpenRouter at its default reasoning effort and reviewed the full corpus twice: 68 reviews and 80 seeded bugs each (50 easy, 30 hard). The top 6 practical models (`google/gemini-3.8-flash`, `openai/gpt-6-luna-pro`, `reflection/beam-1.0-501b-a23b`, `anthropic/claude-opus-5.5`, `anthropic/claude-haiku-5.5`, and `openai/gpt-6.1-terra`) were re-run on `v0.10.0` (`--parallel 12`, 15-minute timeout). Rows are sorted by F1.
 

@@ -59,7 +59,10 @@ type Config struct {
 	// RepoRules gives the reviewer the repository's own guidelines
 	// (REVIEW.md, and the parts of AGENTS.md and CLAUDE.md on how code
 	// should be), as they were before the change. nil means true.
-	RepoRules      *bool  `json:"repoRules,omitempty"`
+	RepoRules *bool `json:"repoRules,omitempty"`
+	// RelatedCode shows the reviewer code from outside the change: the
+	// definitions of what it uses, and the users of what it alters.
+	RelatedCode    bool   `json:"relatedCode,omitempty"`
 	MaxConcurrency int    `json:"maxConcurrency,omitempty"`
 	RateLimitRPM   int    `json:"rateLimitRpm,omitempty"`
 	RulesFile      string `json:"rulesFile,omitempty"`
@@ -330,6 +333,9 @@ func mergeFile(dst *Config, src Config) {
 		v := *src.FunctionContext
 		dst.FunctionContext = &v
 	}
+	if src.RelatedCode {
+		dst.RelatedCode = true
+	}
 	if src.RepoRules != nil {
 		dst.RepoRules = Bool(*src.RepoRules)
 	}
@@ -440,6 +446,13 @@ func mergeEnv(cfg *Config) error {
 		}
 		cfg.Untracked = &b
 	}
+	if v := os.Getenv("PRISM_RELATED_CODE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("PRISM_RELATED_CODE must be true or false, got %q", v)
+		}
+		cfg.RelatedCode = b
+	}
 	if v := os.Getenv("PRISM_REPO_RULES"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -529,6 +542,11 @@ func mergeOverrides(cfg *Config, overrides map[string]string) {
 	if v, ok := overrides["untracked"]; ok && v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			cfg.Untracked = &b
+		}
+	}
+	if v, ok := overrides["relatedCode"]; ok && v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.RelatedCode = b
 		}
 	}
 	if v, ok := overrides["repoRules"]; ok && v != "" {
@@ -632,6 +650,12 @@ func SetField(cfg *Config, key, value string) error {
 			return fmt.Errorf("untracked must be true or false: %w", err)
 		}
 		cfg.Untracked = &b
+	case "relatedCode":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("relatedCode must be true or false: %w", err)
+		}
+		cfg.RelatedCode = b
 	case "repoRules":
 		b, err := strconv.ParseBool(value)
 		if err != nil {

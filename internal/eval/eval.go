@@ -85,7 +85,7 @@ type Options struct {
 	Specs []Spec
 	// Cases are the case IDs to run; empty runs them all.
 	Cases []string
-	// Tier limits the cases to one tier ("easy" or "hard"); empty is all.
+	// Tier limits the cases to one tier (Tiers); empty is all.
 	Tier string
 	// Runs is how many times each model reviews each case (default 1).
 	Runs int
@@ -94,6 +94,9 @@ type Options struct {
 	// Timeout bounds each review; one that runs over fails, so a stalled
 	// model cannot hold up the rest. 0 is no limit.
 	Timeout time.Duration
+	// RelatedCode reviews with code from outside the change shown
+	// (config.RelatedCode).
+	RelatedCode bool
 	// Config is the base configuration: prices, limits and diff settings.
 	// Each review sets its own provider, model and effort, and leaves out
 	// what would change what is measured (see reviewConfig).
@@ -200,6 +203,7 @@ type Report struct {
 	GeneratedAt time.Time `json:"generatedAt"`
 	Cases       []Case    `json:"cases"`
 	Runs        int       `json:"runs"`
+	RelatedCode bool      `json:"relatedCode,omitempty"`
 	// Summaries are ranked by F1, then bugs caught, precision, fewest false
 	// positives and failures, then cheapest.
 	Summaries []Summary `json:"summaries"`
@@ -307,6 +311,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		}
 	}
 
+	opts.Config.RelatedCode = opts.RelatedCode
 	opts.Config.Prices = withCatalogPrices(ctx, opts.Config.Prices, opts.Specs)
 
 	type job struct {
@@ -419,6 +424,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		GeneratedAt: time.Now().UTC(),
 		Cases:       cases,
 		Runs:        runs,
+		RelatedCode: opts.RelatedCode,
 		Summaries:   Summarize(results, opts.Specs),
 		Results:     results,
 	}, nil

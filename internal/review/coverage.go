@@ -57,6 +57,9 @@ type Coverage struct {
 	Fallback *FallbackUse `json:"fallback,omitempty"`
 	// Confirm records the second-opinion check of findings, when one ran.
 	Confirm *ConfirmUse `json:"confirm,omitempty"`
+	// RelatedExcerpts counts the pieces of code from outside the change that
+	// the reviewer was shown (relatedCode).
+	RelatedExcerpts int `json:"relatedExcerpts,omitempty"`
 	// Guidelines are the files with the repository's own rules that the
 	// reviewer was given.
 	Guidelines []string `json:"guidelines,omitempty"`
@@ -133,6 +136,7 @@ func (c *Coverage) Add(o Coverage, first bool) {
 	c.Splits += o.Splits
 	c.Salvaged += o.Salvaged
 	c.WidenedFiles += o.WidenedFiles
+	c.RelatedExcerpts += o.RelatedExcerpts
 	c.Tokens = mergeTokens(c.Tokens, o.Tokens)
 	c.Excluded = append(c.Excluded, o.Excluded...)
 	if c.Fallback == nil {

@@ -14,7 +14,7 @@ Prism is **diff-centric** — it sends redacted diff hunks (or tracked source fi
 - **6 LLM providers**: Anthropic, OpenAI, Google Gemini, Wafer, OpenRouter, and Ollama/LMStudio (local)
 - **4 output formats**: `text`, `json` (auto-compact on non-TTY stdout, plus `--slim`), `markdown`, and `sarif` v2.1.0 — all carrying AI provenance
 - **Multi-model compare & eval**: run models side-by-side (`--compare`) or benchmark them on a seeded-bug corpus (`prism eval`)
-- **Accuracy & noise control**: enclosing function context, language-specific guidance, auto-exclusion of lockfiles/generated code, evidence & Go compile verification, and optional second opinions from another model on every finding (`--confirm`) or the blocking ones (`--confirm-blocking`)
+- **Accuracy & noise control**: enclosing function context, optional related code from the rest of the repository (`--related-code`), language-specific guidance, auto-exclusion of lockfiles/generated code, evidence & Go compile verification, and optional second opinions from another model on every finding (`--confirm`) or the blocking ones (`--confirm-blocking`)
 - **Follows your repo's rules**: reads `REVIEW.md` and the convention sections of `AGENTS.md` and `CLAUDE.md`, as they were before the change
 - **Checks what was asked**: `--intent` compares the change with a spec, plan, issue or PR description, and reports missing requirements and changes nobody asked for
 - **Triage & fix loops**: committed `.prism-baseline.json`, inline `prism:ignore` directives, verdict calibration (`prism findings`), and delta tracking (`--since`, `--only-new`)

@@ -60,6 +60,9 @@ type Chunk struct {
 	Index int
 	Diff  string
 	Files []string
+	// related is the prompt section with code related to the chunk
+	// (relatedCode).
+	related string
 }
 
 // SplitIntoChunks splits a diff into chunks of whole files, each targeting at
@@ -397,7 +400,7 @@ func reviewChunks(ctx context.Context, chunks []Chunk, todo []int, provider prov
 	var mu sync.Mutex
 
 	runOne := func(i int, chunk Chunk) {
-		res, err := pr.review(ctx, part{diff: chunk.Diff, files: chunk.Files, note: partPositionNote(i, len(chunks))}, 0)
+		res, err := pr.review(ctx, part{diff: chunk.Diff, files: chunk.Files, related: chunk.related, note: partPositionNote(i, len(chunks))}, 0)
 		mu.Lock()
 		run.llmMs += res.llmMs
 		run.calls += res.calls
