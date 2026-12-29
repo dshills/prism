@@ -33,6 +33,9 @@ type DiffOptions struct {
 	// NoAutoExclude keeps the files prism's own rules would leave out
 	// (lockfiles, generated code, deletions; see autoExclude).
 	NoAutoExclude bool
+	// NoUntracked leaves out the files git does not track yet when the
+	// working tree is reviewed.
+	NoUntracked bool
 }
 
 // DiffResult holds the collected diff and metadata.
@@ -48,6 +51,8 @@ type DiffResult struct {
 	// WidenedFiles counts the files whose hunks were widened to their
 	// enclosing function (DiffOptions.FunctionContext).
 	WidenedFiles int
+	// UntrackedFiles counts the reviewed files that git does not track yet.
+	UntrackedFiles int
 	// Excluded lists the files prism's own rules left out of the diff, and
 	// why. Leaving them out is policy, not a gap: the review is still
 	// complete.
@@ -114,7 +119,8 @@ func GetRepoMeta(ctx context.Context) (RepoMeta, error) {
 	return meta, nil
 }
 
-// Unstaged returns the diff of working tree vs index. A file with merge
+// Unstaged returns the diff of working tree vs index, and the files git does
+// not track yet (unless opts.NoUntracked). A file with merge
 // conflicts is compared with our side (--ours): without it git writes a
 // combined diff ("diff --cc", "@@@"), which is not a unified diff.
 func Unstaged(ctx context.Context, opts DiffOptions) (DiffResult, error) {
@@ -171,7 +177,8 @@ func CommitOwn(ctx context.Context, c CommitInfo, opts DiffOptions) (DiffResult,
 	return r, nil
 }
 
-// Range returns the combined diff for a revision range.
+// Range returns the combined diff for a revision range. A lone revision is
+// compared with the working tree, new files included.
 func Range(ctx context.Context, revRange string, mergeBase bool, opts DiffOptions) (DiffResult, error) {
 	if err := checkRevision(revRange); err != nil {
 		return DiffResult{}, err
@@ -205,8 +212,26 @@ func collect(ctx context.Context, command []string, mode, rangeStr string, opts 
 	if err != nil {
 		return DiffResult{}, fmt.Errorf("git %s: %w", strings.Join(command, " "), err)
 	}
+	var u untracked
+	if !opts.NoUntracked && m.Root != "" && comparesWorkingTree(mode, rangeStr) {
+		budget := 0
+		if opts.MaxDiffBytes > 0 {
+			budget = max(opts.MaxDiffBytes-len(diff), 1)
+		}
+		if u, err = readUntracked(ctx, m.Root, opts, budget); err != nil {
+			return DiffResult{}, err
+		}
+		diff = u.addTo(diff, opts.MaxDiffBytes)
+	}
 	r := buildResultFor(ctx, m, diff, mode, rangeStr, opts)
 	r.WidenedFiles = widened
+	r.Excluded = append(r.Excluded, u.excluded...)
+	r.TruncatedBytes += u.unread
+	for _, s := range u.sections {
+		if slices.Contains(r.Files, diffutil.PathFromSection(s)) {
+			r.UntrackedFiles++
+		}
+	}
 	return r, nil
 }
 
@@ -232,21 +257,7 @@ func Snippet(content, path, lang, base string) (DiffResult, error) {
 	if strings.TrimSpace(content) == "" {
 		return result, nil // nothing to review
 	}
-	body, newline := strings.CutSuffix(content, "\n")
-	lines := strings.Split(body, "\n")
-	var b strings.Builder
-	fmt.Fprintf(&b, "diff --git a/%s b/%s\n", path, path)
-	fmt.Fprintf(&b, "new file mode 100644\n")
-	fmt.Fprintf(&b, "--- /dev/null\n")
-	fmt.Fprintf(&b, "+++ b/%s\n", path)
-	fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
-	for _, line := range lines {
-		fmt.Fprintf(&b, "+%s\n", line)
-	}
-	if !newline {
-		b.WriteString("\\ No newline at end of file\n")
-	}
-	result.Diff = b.String()
+	result.Diff = newFileSection(path, content)
 	return result, nil
 }
 

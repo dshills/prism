@@ -39,6 +39,8 @@ type Coverage struct {
 	// WidenedFiles counts the files whose hunks were widened to their
 	// enclosing function (functionContext).
 	WidenedFiles int `json:"widenedFiles,omitempty"`
+	// UntrackedFiles counts the reviewed files that git does not track yet.
+	UntrackedFiles int `json:"untrackedFiles,omitempty"`
 	// Splits counts parts halved and reviewed again because a model's
 	// response was cut off at its output limit.
 	Splits int `json:"splits,omitempty"`

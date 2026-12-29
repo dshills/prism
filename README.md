@@ -49,7 +49,7 @@ prism review unstaged        # review working tree changes
 ### Review Modes
 
 ```bash
-prism review unstaged                              # working tree vs index
+prism review unstaged                              # working tree vs index, new files included
 prism review staged                                # index vs HEAD
 prism review commit HEAD~1                         # a specific commit
 prism review range origin/main..HEAD               # branch diff vs merge-base

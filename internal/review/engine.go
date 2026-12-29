@@ -77,6 +77,7 @@ func DiffOptionsFromConfig(cfg config.Config) gitctx.DiffOptions {
 		Exclude:         cfg.Exclude,
 		NoAutoExclude:   !cfg.ShouldAutoExclude(),
 		FunctionContext: cfg.ShouldFunctionContext(),
+		NoUntracked:     !cfg.ShouldUntracked(),
 	}
 }
 
@@ -322,6 +323,7 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 	cov = NewCoverage(ConfigReviewer(cfg.Provider, cfg.Model), len(keptFiles), reviewedBytes, diff.TruncatedBytes)
 	cov.Excluded = append(append([]gitctx.Excluded(nil), diff.Excluded...), redactedExcluded...)
 	cov.WidenedFiles = diff.WidenedFiles
+	cov.UntrackedFiles = diff.UntrackedFiles
 
 	if strings.TrimSpace(redactedDiff) == "" {
 		return nil, cov, 0, true, nil

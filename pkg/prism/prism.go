@@ -73,11 +73,14 @@ type ReviewOptions struct {
 	Exclude            []string
 	MaxDiffBytes       int
 	RulesFile          string
-	CacheEnabled       *bool
-	CacheDir           string
-	CacheTTLSeconds    int
-	RedactSecrets      *bool
-	RedactPaths        []string
+	// Untracked reviews files git does not track yet with the working tree's
+	// other changes; nil means true.
+	Untracked       *bool
+	CacheEnabled    *bool
+	CacheDir        string
+	CacheTTLSeconds int
+	RedactSecrets   *bool
+	RedactPaths     []string
 }
 
 type ReviewResult struct {
@@ -252,6 +255,9 @@ func configFromOptions(opts ReviewOptions) config.Config {
 	}
 	if opts.RulesFile != "" {
 		cfg.RulesFile = opts.RulesFile
+	}
+	if opts.Untracked != nil {
+		cfg.Untracked = config.Bool(*opts.Untracked)
 	}
 	if opts.CacheEnabled != nil {
 		cfg.Cache.Enabled = config.Bool(*opts.CacheEnabled)

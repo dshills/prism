@@ -48,10 +48,14 @@ type Config struct {
 	AutoExclude *bool `json:"autoExclude,omitempty"`
 	// FunctionContext widens each hunk to its whole enclosing function, file
 	// by file within a growth limit. nil means the default, true.
-	FunctionContext *bool  `json:"functionContext,omitempty"`
-	MaxConcurrency  int    `json:"maxConcurrency,omitempty"`
-	RateLimitRPM    int    `json:"rateLimitRpm,omitempty"`
-	RulesFile       string `json:"rulesFile,omitempty"`
+	FunctionContext *bool `json:"functionContext,omitempty"`
+	// Untracked reviews the files git does not track (and does not ignore)
+	// along with the working tree's other changes. nil means the default,
+	// true.
+	Untracked      *bool  `json:"untracked,omitempty"`
+	MaxConcurrency int    `json:"maxConcurrency,omitempty"`
+	RateLimitRPM   int    `json:"rateLimitRpm,omitempty"`
+	RulesFile      string `json:"rulesFile,omitempty"`
 	// BaselineFile is the baseline of accepted findings, relative to the
 	// repository root unless absolute. Empty means .prism-baseline.json;
 	// "none" turns the baseline off.
@@ -313,6 +317,10 @@ func mergeFile(dst *Config, src Config) {
 		v := *src.FunctionContext
 		dst.FunctionContext = &v
 	}
+	if src.Untracked != nil {
+		v := *src.Untracked
+		dst.Untracked = &v
+	}
 	if src.MaxConcurrency > 0 {
 		dst.MaxConcurrency = src.MaxConcurrency
 	}
@@ -406,6 +414,13 @@ func mergeEnv(cfg *Config) error {
 		}
 		cfg.FunctionContext = &b
 	}
+	if v := os.Getenv("PRISM_UNTRACKED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("PRISM_UNTRACKED must be true or false, got %q", v)
+		}
+		cfg.Untracked = &b
+	}
 	if v := os.Getenv("PRISM_AUTO_EXCLUDE"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -480,6 +495,11 @@ func mergeOverrides(cfg *Config, overrides map[string]string) {
 	if v, ok := overrides["functionContext"]; ok && v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			cfg.FunctionContext = &b
+		}
+	}
+	if v, ok := overrides["untracked"]; ok && v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.Untracked = &b
 		}
 	}
 	if v, ok := overrides["autoExclude"]; ok && v != "" {
@@ -567,6 +587,12 @@ func SetField(cfg *Config, key, value string) error {
 			return fmt.Errorf("functionContext must be true or false: %w", err)
 		}
 		cfg.FunctionContext = &b
+	case "untracked":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("untracked must be true or false: %w", err)
+		}
+		cfg.Untracked = &b
 	case "autoExclude":
 		b, err := strconv.ParseBool(value)
 		if err != nil {
@@ -607,6 +633,12 @@ func (c Config) ShouldVerifyFindings() bool {
 // enclosing functions; true unless explicitly turned off.
 func (c Config) ShouldFunctionContext() bool {
 	return c.FunctionContext == nil || *c.FunctionContext
+}
+
+// ShouldUntracked reports whether files git does not track yet are reviewed
+// with the working tree; true unless explicitly turned off.
+func (c Config) ShouldUntracked() bool {
+	return c.Untracked == nil || *c.Untracked
 }
 
 // ShouldAutoExclude reports whether files not worth reviewing are left out;

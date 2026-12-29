@@ -31,6 +31,7 @@ var (
 	flagNoVerifyFindings  bool
 	flagNoAutoExclude     bool
 	flagNoFunctionContext bool
+	flagNoUntracked       bool
 	flagProvider          string
 	flagModel             string
 	flagCompare           string
@@ -59,6 +60,7 @@ func addReviewFlags(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&flagChunkBytes, "chunk-bytes", 0, "Target size in bytes of each chunk a large diff is split into for review (default 24000)")
 	cmd.Flags().BoolVar(&flagAllowIncomplete, "allow-incomplete", false, "Exit 0 even when part of the input was not reviewed (truncated diff, skipped commit or chunk)")
 	cmd.Flags().BoolVar(&flagNoFunctionContext, "no-function-context", false, "Keep plain hunks instead of widening them to their enclosing functions")
+	cmd.Flags().BoolVar(&flagNoUntracked, "no-untracked", false, "Leave out new files git does not track yet when reviewing the working tree")
 	cmd.Flags().BoolVar(&flagNoAutoExclude, "no-auto-exclude", false, "Review lockfiles, generated code, minified assets, snapshots and deletions too")
 	cmd.Flags().BoolVar(&flagNoVerifyFindings, "no-verify-findings", false, "Report findings without checking their quoted evidence or Go compile claims against the code")
 	cmd.Flags().StringVar(&flagProvider, "provider", "", "LLM provider (anthropic, openai, gemini, ollama, wafer, openrouter)")
@@ -124,6 +126,9 @@ func buildOverrides() map[string]string {
 	}
 	if flagNoAutoExclude {
 		m["autoExclude"] = "false"
+	}
+	if flagNoUntracked {
+		m["untracked"] = "false"
 	}
 	if flagNoFunctionContext {
 		m["functionContext"] = "false"
@@ -474,7 +479,7 @@ var reviewCmd = &cobra.Command{
 
 var reviewUnstagedCmd = &cobra.Command{
 	Use:   "unstaged",
-	Short: "Review unstaged changes (working tree vs index)",
+	Short: "Review unstaged changes (working tree vs index), new files included",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadReviewConfig()
 		if err != nil {

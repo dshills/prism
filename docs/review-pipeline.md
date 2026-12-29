@@ -41,6 +41,10 @@ A generic review prompt misses language-specific bugs and flags idioms that aren
 - **What it covers:** the mistakes reviews tend to miss in that language (Go `defer` in loops, Python mutable defaults, unawaited promises, `unwrap` on input). It also has a "do not report" list of the language's common false positives, such as unchecked writes to a `bytes.Buffer` and style a formatter or linter enforces.
 - **Order:** sections come in a fixed order, so the same languages always give the same prompt, and any change to the guidance is a cache miss.
 
+## New Files
+
+`git diff` says nothing about files git does not track yet, so `prism review unstaged` (and `range` with a lone revision, such as `prism review range HEAD`) adds them itself. Files that `.gitignore` covers stay out, as do binary files, symlinks and files over 1 MB, and the same path filters, exclusions, redaction and size limit apply. When everything together is over `maxDiffBytes`, the tracked changes are kept and the new files are cut first. `coverage.untrackedFiles` counts them. Turn it off with `untracked: false` or `--no-untracked`.
+
 ## Files Left Out
 
 Besides your own `exclude` patterns, prism leaves out content a model has nothing useful to say about:

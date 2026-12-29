@@ -17,13 +17,13 @@ var (
 
 // Document is a stored document.
 type Document struct {
-	ID        string            `json:"id"`
-	OwnerID   string            `json:"ownerId"`
-	Title     string            `json:"title"`
-	Body      string            `json:"body"`
-	Shares    map[string]Role   `json:"shares,omitempty"` // user ID -> RoleViewer or RoleEditor
-	Version   int               `json:"version"`
-	UpdatedAt time.Time         `json:"updatedAt"`
+	ID        string          `json:"id"`
+	OwnerID   string          `json:"ownerId"`
+	Title     string          `json:"title"`
+	Body      string          `json:"body"`
+	Shares    map[string]Role `json:"shares,omitempty"` // user ID -> RoleViewer or RoleEditor
+	Version   int             `json:"version"`
+	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
 func (d *Document) clone() *Document {
