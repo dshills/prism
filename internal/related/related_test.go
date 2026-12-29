@@ -142,3 +142,15 @@ func TestFind_NothingToLookUp(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+func TestCodeOnly(t *testing.T) {
+	for _, tc := range []struct{ path, line, want string }{
+		{"a.go", "f(`http://x`, Name) // Other", "f(\"\", Name) "},
+		{"a.go", `f("a // b", 'c', Name)`, `f("", "", Name)`},
+		{"a.ts", "f(`${Name}`)", "f(`${Name}`)"},
+	} {
+		if got := codeOnly(tc.path, tc.line); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}

@@ -77,3 +77,11 @@ func TestSelect_Limits(t *testing.T) {
 		t.Errorf("%d guidelines, %d bytes", len(got), total)
 	}
 }
+
+// Of several headings of level 1, only the first is the file's title.
+func TestRelevant_TopLevelSections(t *testing.T) {
+	got := relevant("# Rules for agents\nintro\n# Build\nmake\n# Code style\nTabs.\n## Names\nShort.\n# Deploy\nno\n")
+	if got != "# Code style\nTabs.\n## Names\nShort." {
+		t.Errorf("got %q", got)
+	}
+}

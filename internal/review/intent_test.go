@@ -80,11 +80,15 @@ func TestIntent(t *testing.T) {
 	if err != nil || len(again.Findings) != 2 || again.Findings[0].ID != unmet.ID || len(m.prompts) != 1 {
 		t.Errorf("a repeat is replayed: %d checks, err %v", len(m.prompts), err)
 	}
-	d := ApplyDelta(&Report{Coverage: Coverage{Intent: &IntentUse{}}}, &PriorReview{Findings: []Finding{unmet}}, "last", []string{"a.go"}, false)
+	d := ApplyDelta(&Report{Coverage: Coverage{Intent: &IntentUse{Request: "r"}}}, &PriorReview{Findings: []Finding{unmet}, Request: "r"}, "last", []string{"a.go"}, false)
 	if len(d.Delta.Resolved) != 1 {
 		t.Errorf("a requirement met since is resolved: %+v", d.Delta)
 	}
-	d = ApplyDelta(&Report{}, &PriorReview{Findings: []Finding{unmet}}, "last", []string{"a.go"}, false)
+	d = ApplyDelta(&Report{Coverage: Coverage{Intent: &IntentUse{Request: "other"}}}, &PriorReview{Findings: []Finding{unmet}, Request: "r"}, "last", []string{"a.go"}, false)
+	if d.Delta.OutOfScope != 1 {
+		t.Errorf("checked against another request it is not known: %+v", d.Delta)
+	}
+	d = ApplyDelta(&Report{}, &PriorReview{Findings: []Finding{unmet}, Request: "r"}, "last", []string{"a.go"}, false)
 	if d.Delta.OutOfScope != 1 {
 		t.Errorf("without the check it is not known: %+v", d.Delta)
 	}

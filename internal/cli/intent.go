@@ -43,7 +43,11 @@ func readIntent(stdin io.Reader, keyword string) (string, error) {
 	case intentStdin:
 		data, err = io.ReadAll(io.LimitReader(stdin, maxIntentBytes+1))
 	default:
-		data, err = os.ReadFile(flagIntent)
+		var f *os.File
+		if f, err = os.Open(flagIntent); err == nil {
+			data, err = io.ReadAll(io.LimitReader(f, maxIntentBytes+1))
+			_ = f.Close()
+		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("--intent: %w", err)

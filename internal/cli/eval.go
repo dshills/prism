@@ -130,6 +130,12 @@ func runEval(cmd *cobra.Command, _ []string) error {
 	total := len(specs) * len(cases) * flagEvalRuns
 	plan := fmt.Sprintf("%d review(s): %d model(s) × %d case(s) (%d seeded bugs) × %d run(s)",
 		total, len(specs), len(cases), bugs, flagEvalRuns)
+	for _, s := range specs {
+		if s.Confirm != "" {
+			plan += ", plus the checks of their findings"
+			break
+		}
+	}
 	if flagEvalDryRun {
 		out := cmd.OutOrStdout()
 		_, _ = fmt.Fprintln(out, plan)

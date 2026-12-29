@@ -81,6 +81,7 @@ func agentHookPath(ctx context.Context, agent, scope string) (string, error) {
 
 // agentHookCommand is the command the agent runs. A project's hooks reach
 // everyone who works on it, so where prism is not installed it does nothing.
+// Not on Windows, where the shell that will run it is not known.
 func agentHookCommand(failOn string, noIntent bool) string {
 	cmd := agenthook.Command + " --fail-on " + failOn
 	if noIntent {

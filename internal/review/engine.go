@@ -410,7 +410,7 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 // reviewWholeCached reviews a diff that fits in one prompt, with one cache
 // entry for the whole diff.
 func reviewWholeCached(ctx context.Context, whole part, cfg config.Config, rules *Rules, builder PromptBuilder, prompt string, rc *cache.Cache, cov *Coverage) ([]Finding, int64, error) {
-	cacheKey := diffCacheKey(cfg, prompt, whole.diff+whole.related)
+	cacheKey := diffCacheKey(cfg, prompt, whole.diff+"\x00"+whole.related)
 	if cached, ok := rc.Get(cacheKey); ok {
 		// A corrupt entry falls through to the LLM.
 		if findings, err := parseReviewedFindings(cached, whole.diff); err == nil {
@@ -468,7 +468,7 @@ func reviewChunksCached(ctx context.Context, chunks []Chunk, cfg config.Config, 
 	perChunk := make([][]Finding, len(chunks))
 	var todo []int
 	for i, c := range chunks {
-		keys[i] = chunkCacheKey(cfg, prompt, c.Diff+c.related)
+		keys[i] = chunkCacheKey(cfg, prompt, c.Diff+"\x00"+c.related)
 		if cached, ok := rc.Get(keys[i]); ok {
 			// A corrupt entry is a miss.
 			if fs, err := parseReviewedFindings(cached, c.Diff); err == nil {

@@ -101,7 +101,8 @@ var (
 // code should be, each with its subsections.
 func relevant(text string) string {
 	var out []string
-	in := 0 // the level of the section being kept; 0 when none is
+	titles := 0 // headings of level 1 so far
+	in := 0     // the level of the section being kept; 0 when none is
 	fence := ""
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -122,8 +123,12 @@ func relevant(text string) string {
 				break // a subsection
 			}
 			in = 0
-			// The title of the whole file says nothing about its sections.
-			if level > 1 && about.MatchString(m[2]) {
+			// A first heading of level 1 is the title of the whole file, and says
+			// nothing about its sections. Later ones are sections.
+			if level == 1 {
+				titles++
+			}
+			if (level > 1 || titles > 1) && about.MatchString(m[2]) {
 				in = level
 			}
 		}

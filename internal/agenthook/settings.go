@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
+	"regexp"
 )
 
 // Command is what identifies prism's own entries in an agent's hook file.
 const Command = "prism hook run"
+
+// own matches the commands that run prism's hook: by itself, by its path, or
+// behind a check that it is installed. A command that only mentions it is
+// someone else's.
+var own = regexp.MustCompile(`^\s*(?:if [^;]*; then )?(?:[^\s;|&]*/)?prism hook run(?:\s|;|$)`)
 
 // timeoutSeconds is how long the agent waits for prism at each event.
 const timeoutSeconds = 600
@@ -135,7 +140,7 @@ func withoutPrism(groups []json.RawMessage) (kept []json.RawMessage, removed boo
 			var c struct {
 				Command string `json:"command"`
 			}
-			if json.Unmarshal(h, &c) == nil && strings.Contains(c.Command, Command) {
+			if json.Unmarshal(h, &c) == nil && own.MatchString(c.Command) {
 				continue
 			}
 			others = append(others, h)

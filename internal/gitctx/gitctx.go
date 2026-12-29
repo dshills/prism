@@ -271,7 +271,7 @@ func Snippet(content, path, lang, base string) (DiffResult, error) {
 	if strings.TrimSpace(content) == "" {
 		return result, nil // nothing to review
 	}
-	result.Diff = newFileSection(path, content)
+	result.Diff = newFileSection(path, content, false)
 	return result, nil
 }
 
@@ -829,7 +829,7 @@ func SessionBase(ctx context.Context, base string, started time.Time) (string, e
 	}
 	// A second earlier: git keeps whole seconds, and a commit made as the
 	// session began may be its own.
-	before := strconv.FormatInt(started.Unix()-1, 10)
+	before := "@" + strconv.FormatInt(started.Unix()-1, 10)
 	older, _ := gitOutputCtx(ctx, "rev-list", "-1", "--first-parent", "--before="+before, head, "--")
 	older = strings.TrimSpace(older)
 	switch {

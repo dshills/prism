@@ -1,6 +1,9 @@
 package gitctx
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +63,37 @@ func TestGuidelines_FromBeforeTheChange(t *testing.T) {
 	}
 	if r, _ = Commit(ctx, "HEAD", "", DiffOptions{NoGuidelines: true}); r.Guidelines != nil {
 		t.Error("NoGuidelines")
+	}
+}
+
+// A three-dot range starts at the merge base, not at a base that moved on.
+func TestGuidelines_MergeBase(t *testing.T) {
+	dir, ctx := repo(t)
+	writeIn(t, dir, "REVIEW.md", "Old rule.\n")
+	commitAll(t, dir, "base")
+	gitIn(t, dir, "branch", "main2")
+	gitIn(t, dir, "checkout", "-q", "-b", "work")
+	writeIn(t, dir, "a.go", "package a\n")
+	commitAll(t, dir, "work")
+	gitIn(t, dir, "checkout", "-q", "main2")
+	writeIn(t, dir, "REVIEW.md", "New rule.\n")
+	commitAll(t, dir, "moved on")
+	for rev, want := range map[string]string{"main2...work": "Old rule.", "...work": "Old rule.", "main2..work": "New rule."} {
+		if got := readGuidelines(ctx, dir, "range", rev, []string{"a.go"}); len(got) != 1 || got[0].Text != want {
+			t.Errorf("%s: %+v, want %q", rev, got, want)
+		}
+	}
+}
+
+func TestUnstaged_ExecutableNewFile(t *testing.T) {
+	dir, ctx := repo(t)
+	writeIn(t, dir, "a.go", "package a\n")
+	commitAll(t, dir, "base")
+	writeIn(t, dir, "run.sh", "echo hi\n")
+	if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Unstaged(ctx, DiffOptions{}); err != nil || !strings.Contains(r.Diff, "new file mode 100755\n") {
+		t.Errorf("%v\n%s", err, r.Diff)
 	}
 }

@@ -136,6 +136,7 @@ func (c *Coverage) Add(o Coverage, first bool) {
 	c.Splits += o.Splits
 	c.Salvaged += o.Salvaged
 	c.WidenedFiles += o.WidenedFiles
+	c.UntrackedFiles += o.UntrackedFiles
 	c.RelatedExcerpts += o.RelatedExcerpts
 	c.Tokens = mergeTokens(c.Tokens, o.Tokens)
 	c.Excluded = append(c.Excluded, o.Excluded...)

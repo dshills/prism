@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -100,7 +101,8 @@ func (c *Client) ReadFiles(ctx context.Context, owner, repo, ref string, paths [
 		err = fmt.Errorf("GitHub API error (status %d)", status)
 	}
 	var tree struct {
-		Tree []struct {
+		Truncated bool `json:"truncated"`
+		Tree      []struct {
 			Path string `json:"path"`
 			Type string `json:"type"`
 			SHA  string `json:"sha"`
@@ -108,6 +110,9 @@ func (c *Client) ReadFiles(ctx context.Context, owner, repo, ref string, paths [
 	}
 	if err == nil {
 		err = json.Unmarshal([]byte(body), &tree)
+	}
+	if err == nil && tree.Truncated {
+		err = errors.New("the repository has too many files for GitHub to list")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("listing files at %s: %w", ref, err)

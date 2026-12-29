@@ -167,3 +167,20 @@ func TestSession_Intent(t *testing.T) {
 		t.Errorf("%d bytes kept", len(got))
 	}
 }
+
+// Only commands that run prism's hook are prism's to replace.
+func TestOwn(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"prism hook run":                         true,
+		"/opt/bin/prism hook run --fail-on high": true,
+		"if command -v prism >/dev/null 2>&1; then prism hook run --fail-on medium; fi": true,
+		"notify 'prism hook run finished'":                                              false,
+		"wrapper prism hook run":                                                        false,
+		"myprism hook run":                                                              false,
+		"echo a; prism hook run":                                                        false,
+	} {
+		if got := own.MatchString(cmd); got != want {
+			t.Errorf("%q: %v", cmd, got)
+		}
+	}
+}

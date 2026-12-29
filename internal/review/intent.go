@@ -2,6 +2,8 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -66,10 +68,26 @@ var intentOutput = func() *providers.Output {
 // IntentUse records the check of the change against what was asked for.
 type IntentUse struct {
 	Reviewer Reviewer `json:"reviewer"`
+	// Request identifies what was asked for, so that a later review can tell
+	// whether it was checked against the same thing.
+	Request string `json:"request"`
 	// Unmet and Unrequested count what the check found, before anything was
 	// suppressed.
 	Unmet       int `json:"unmet"`
 	Unrequested int `json:"unrequested"`
+}
+
+func (u *IntentUse) request() string {
+	if u == nil {
+		return ""
+	}
+	return u.Request
+}
+
+// requestID is a short hash of what was asked for.
+func requestID(intent string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(intent)))
+	return hex.EncodeToString(sum[:8])
 }
 
 type intentAnswer struct {
@@ -161,7 +179,7 @@ func checkIntent(ctx context.Context, diff gitctx.DiffResult, cfg config.Config,
 		})
 	}
 	identifyFindings(unrequested, text)
-	cov.Intent = &IntentUse{Reviewer: who, Unmet: len(unmet), Unrequested: len(unrequested)}
+	cov.Intent = &IntentUse{Reviewer: who, Request: requestID(intent), Unmet: len(unmet), Unrequested: len(unrequested)}
 	return unmet, unrequested, nil
 }
 

@@ -1,6 +1,7 @@
 package gitctx
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
@@ -15,7 +16,14 @@ func readGuidelines(ctx context.Context, root, mode, rangeStr string, files []st
 		return nil
 	}
 	paths := guideline.Candidates(files)
-	return guideline.Select(paths, readBlobs(ctx, root, baseRevision(mode, rangeStr), paths, guideline.ReadLimit))
+	base := baseRevision(mode, rangeStr)
+	if a, b, ok := strings.Cut(rangeStr, "..."); ok && mode == "range" {
+		// The change starts where b left a, which may have moved on.
+		if out, err := gitOutputCtx(ctx, "merge-base", cmp.Or(a, "HEAD"), cmp.Or(b, "HEAD")); err == nil {
+			base = strings.TrimSpace(out)
+		}
+	}
+	return guideline.Select(paths, readBlobs(ctx, root, base, paths, guideline.ReadLimit))
 }
 
 // baseRevision is the revision the change in a review starts from.

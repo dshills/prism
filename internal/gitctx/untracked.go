@@ -82,7 +82,7 @@ func readUntracked(ctx context.Context, root string, opts DiffOptions, budget in
 			u.excluded = append(u.excluded, Excluded{Path: p, Reason: ReasonGenerated})
 			continue
 		}
-		sec := newFileSection(p, string(data))
+		sec := newFileSection(p, string(data), info.Mode()&0o100 != 0)
 		size += len(sec)
 		u.sections = append(u.sections, sec)
 	}
@@ -113,7 +113,11 @@ func (u untracked) addTo(diff string, maxBytes int) string {
 
 // newFileSection is the diff section for a file whose every line is new, as
 // git would write it.
-func newFileSection(path, content string) string {
+func newFileSection(path, content string, executable bool) string {
+	mode := "100644"
+	if executable {
+		mode = "100755"
+	}
 	body, newline := strings.CutSuffix(content, "\n")
 	lines := strings.Split(body, "\n")
 	a, b, tab := "a/"+path, "b/"+path, ""
@@ -128,7 +132,7 @@ func newFileSection(path, content string) string {
 		count = fmt.Sprintf(",%d", len(lines))
 	}
 	var s strings.Builder
-	fmt.Fprintf(&s, "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s%s\n@@ -0,0 +1%s @@\n", a, b, b, tab, count)
+	fmt.Fprintf(&s, "diff --git %s %s\nnew file mode %s\n--- /dev/null\n+++ %s%s\n@@ -0,0 +1%s @@\n", a, b, mode, b, tab, count)
 	for _, line := range lines {
 		s.WriteString("+" + line + "\n")
 	}

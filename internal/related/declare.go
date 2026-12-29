@@ -138,7 +138,10 @@ func enclosing(p string, lines []diffutil.Line, i int) string {
 
 func indent(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) }
 
-var stringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
+var (
+	stringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
+	rawString     = regexp.MustCompile("`[^`]*`")
+)
 
 // codeOnly is line without its strings and comment, near enough: a name in
 // either is not a use of it.
@@ -146,6 +149,9 @@ func codeOnly(p, line string) string {
 	trimmed := strings.TrimSpace(line)
 	if strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
 		return ""
+	}
+	if strings.HasSuffix(p, ".go") {
+		line = rawString.ReplaceAllString(line, `""`)
 	}
 	line = stringLiteral.ReplaceAllString(line, `""`)
 	if lang := languageOf(p); lang != nil {
