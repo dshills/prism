@@ -43,6 +43,10 @@ const (
 	CategoryMaintainability Category = "maintainability"
 	CategoryTesting         Category = "testing"
 	CategoryDocs            Category = "docs"
+	// CategoryIntent is a difference between the change and what was asked
+	// for (checkIntent). Reviews do not report it, so it is not among
+	// knownCategories.
+	CategoryIntent Category = "intent"
 )
 
 // Fix replaces Before, copied verbatim from the file, with After.

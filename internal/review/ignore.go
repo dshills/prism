@@ -337,7 +337,7 @@ func parseCategories(s string) ([]Category, bool) {
 	var cats []Category
 	for _, part := range strings.Split(s, ",") {
 		c := Category(strings.ToLower(strings.TrimSpace(part)))
-		if !slices.Contains(knownCategories, c) {
+		if c != CategoryIntent && !slices.Contains(knownCategories, c) {
 			return nil, false
 		}
 		cats = append(cats, c)

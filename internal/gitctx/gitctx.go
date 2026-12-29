@@ -2,6 +2,7 @@ package gitctx
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +55,9 @@ type DiffResult struct {
 	WidenedFiles int
 	// UntrackedFiles counts the reviewed files that git does not track yet.
 	UntrackedFiles int
+	// Intent is what was asked for, in the words of whoever asked (a task, an
+	// issue, a plan). When set, the change is also checked against it.
+	Intent string
 	// Excluded lists the files prism's own rules left out of the diff, and
 	// why. Leaving them out is policy, not a gap: the review is still
 	// complete.
@@ -787,11 +792,13 @@ func gitOutputCtx(ctx context.Context, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// SessionBase is the revision a working session's change is compared with:
-// base while it is still part of HEAD's history, else HEAD (no base yet, or
-// the session moved to another branch or rewrote its commits). In a
-// repository without commits it is the empty tree.
-func SessionBase(ctx context.Context, base string) (string, error) {
+// SessionBase is the revision that the change of a working session begun at
+// started is compared with, given the base it had so far ("" for a new
+// session, whose base is HEAD). Commits older than the session are not its
+// work, so when it pulled them in, or moved to another branch, the base
+// moves to the last of them. In a repository without commits it is the empty
+// tree.
+func SessionBase(ctx context.Context, base string, started time.Time) (string, error) {
 	head, err := gitOutputCtx(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if err != nil {
 		empty, err := gitOutputCtx(ctx, "hash-object", "-t", "tree", os.DevNull)
@@ -801,8 +808,40 @@ func SessionBase(ctx context.Context, base string) (string, error) {
 	if base == "" || checkRevision(base) != nil {
 		return head, nil
 	}
-	if _, err := gitOutputCtx(ctx, "merge-base", "--is-ancestor", base, head); err != nil {
-		return head, nil
+	within := func(a, b string) bool {
+		_, err := gitOutputCtx(ctx, "merge-base", "--is-ancestor", a, b)
+		return err == nil
+	}
+	// A second earlier: git keeps whole seconds, and a commit made as the
+	// session began may be its own.
+	before := strconv.FormatInt(started.Unix()-1, 10)
+	older, _ := gitOutputCtx(ctx, "rev-list", "-1", "--first-parent", "--before="+before, head, "--")
+	older = strings.TrimSpace(older)
+	switch {
+	case !within(base, head):
+		return cmp.Or(older, head), nil
+	case older != "" && within(base, older):
+		return older, nil
 	}
 	return base, nil
+}
+
+// CommitMessages is the messages, oldest first, of the commits that a commit
+// or range review of rev covers.
+func CommitMessages(ctx context.Context, mode, rev string) (string, error) {
+	if err := checkRevision(rev); err != nil {
+		return "", err
+	}
+	args := []string{"log", "--reverse", "--format=%B"}
+	switch _, isRange := RangeTip(rev); {
+	case mode == "commit":
+		args = append(args, "-1", rev)
+	case !isRange: // compared with the working tree
+		args = append(args, "--no-merges", rev+"..HEAD")
+	case strings.Contains(rev, "..."):
+		args = append(args, "--no-merges", "--right-only", rev) // not the base branch's own
+	default:
+		args = append(args, "--no-merges", rev)
+	}
+	return gitOutputCtx(ctx, append(args, "--")...)
 }

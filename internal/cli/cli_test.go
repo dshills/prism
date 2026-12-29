@@ -26,6 +26,7 @@ func resetFlags() {
 	flagOut = ""
 	flagFailOn = ""
 	flagMinSeverity = ""
+	flagIntent = ""
 	flagReasoningEffort = ""
 	flagConfirmBlocking = ""
 	flagMaxFindings = 0

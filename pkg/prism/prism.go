@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -73,6 +74,10 @@ type ReviewOptions struct {
 	Exclude            []string
 	MaxDiffBytes       int
 	RulesFile          string
+	// Intent is what was asked for (a spec, a plan, an issue). When set, the
+	// change is also checked against it. It needs a change to check: not
+	// ModeCodebase, nor PerCommit.
+	Intent string
 	// Untracked reviews files git does not track yet with the working tree's
 	// other changes; nil means true.
 	Untracked       *bool
@@ -111,6 +116,9 @@ func DefaultReviewOptions() ReviewOptions {
 
 func Review(ctx context.Context, opts ReviewOptions) (*ReviewResult, error) {
 	cfg := configFromOptions(opts)
+	if opts.Intent != "" && (opts.Mode == ModeCodebase || opts.PerCommit) {
+		return nil, errors.New("intent needs one change to check: it does not go with ModeCodebase or PerCommit")
+	}
 	if opts.Mode == ModeRange && opts.PerCommit {
 		report, err := runPerCommit(ctx, opts, cfg)
 		if err != nil {
@@ -122,6 +130,7 @@ func Review(ctx context.Context, opts ReviewOptions) (*ReviewResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	diff.Intent = opts.Intent
 	report, err := runReview(ctx, diff, cfg, opts)
 	if err != nil {
 		return nil, err

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dshills/prism/internal/cache"
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/diffutil"
 	"github.com/dshills/prism/internal/gitctx"
@@ -82,6 +81,9 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	}
 	var blocking []int
 	for i, f := range findings {
+		if f.Category == CategoryIntent {
+			continue // the checker is not shown what was asked for
+		}
 		if MeetsThreshold(f.Severity, cfg.FailOn) {
 			blocking = append(blocking, i)
 		}
@@ -97,10 +99,7 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	if err != nil {
 		return nil, nil, fmt.Errorf("confirmBlocking: creating provider: %w", err)
 	}
-	rc, cerr := cache.New(cfg.CacheEnabled(), cfg.Cache.Dir, cfg.Cache.TTLSeconds)
-	if cerr != nil {
-		rc, _ = cache.New(false, "", 0)
-	}
+	ask := newAsker(Reviewer{Provider: providerName, Model: model}, checker, cfg, confirmConcurrency)
 
 	// The model is shown what the reviewer was: the redacted diff.
 	text, _, _, _ := redactDiff(diff.Diff, diff.Files, cfg)
@@ -116,71 +115,37 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	}
 
 	type result struct {
+		answer
 		v         verdict
-		ok        bool
-		calls     int
-		resp      providers.ReviewResponse
 		unlocated bool // the code could not be located; not checked
 	}
 	results := make([]result, len(blocking))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, confirmConcurrency)
-	shared := throttleFrom(ctx)
-	maxOut := confirmMaxTokens(cfg.ReasoningEffort)
 	for n, i := range blocking {
 		wg.Add(1)
 		go func(n int, f Finding) {
 			defer wg.Done()
 			user, code, located := confirmPrompt(f, sections[findingPath(f)])
 			if !located {
-				results[n] = result{unlocated: true}
+				results[n].unlocated = true
 				return
 			}
 			if cfg.ShouldRedactSecrets() {
 				user = redact.Secrets(user) // the finding's own text too
 				code = redact.Secrets(code)
 			}
-			key := cache.BuildCacheKey(providerName, model,
-				fmt.Sprintf("confirm=%d,effort=%s\n%s\x00%s", confirmVersion, cfg.ReasoningEffort, confirmSystemPrompt, user))
-			if cached, hit := rc.Get(key); hit {
-				if v, ok := parseVerdict(cached); ok {
-					results[n] = result{v: v, ok: true}
-					return
-				}
-			}
-			// Only acquire provider concurrency slots on cache misses.
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-			if shared != nil {
-				if !shared.acquire(ctx) {
-					return
-				}
-				defer shared.release()
-			}
-			if shared != nil && shared.limiter != nil {
-				if err := shared.limiter.Wait(ctx); err != nil {
-					return
-				}
-			}
-			resp, err := checker.Review(ctx, providers.ReviewRequest{
-				SystemPrompt: confirmSystemPrompt,
-				UserPrompt:   user,
-				MaxTokens:    maxOut,
-				Effort:       cfg.ReasoningEffort,
-				Output:       confirmOutput,
-				CacheKey:     promptCacheKey(confirmSystemPrompt + "\x00" + code),
+			r := &results[n]
+			r.answer = ask.ask(ctx, question{
+				kind:      fmt.Sprintf("confirm=%d", confirmVersion),
+				system:    confirmSystemPrompt,
+				user:      user,
+				prefix:    code,
+				maxTokens: confirmMaxTokens(cfg.ReasoningEffort),
+				output:    confirmOutput,
+			}, func(content string) (err error) {
+				r.v, err = parseVerdict(content)
+				return err
 			})
-			r := result{calls: providers.CallsOf(resp), resp: resp}
-			if err == nil {
-				if r.v, r.ok = parseVerdict(resp.Content); r.ok {
-					_ = rc.Put(key, resp.Content)
-				}
-			}
-			results[n] = r
 		}(n, findings[i])
 	}
 	wg.Wait()
@@ -188,7 +153,6 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 		return nil, nil, err
 	}
 
-	var usage usageLedger
 	refuted := map[int]string{}
 	for n, i := range blocking {
 		r := results[n]
@@ -196,8 +160,7 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 			use.Unchecked++
 			continue
 		}
-		cov.LLMCalls += r.calls
-		usage.add(r.resp.Provider, r.resp.Model, r.resp.Usage)
+		cov.charge(cfg, r.answer)
 		if !r.ok {
 			use.Failed++
 			continue
@@ -208,9 +171,6 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 			refuted[i] = r.v.Reason
 		}
 	}
-	tokens := usage.list()
-	priceTokens(tokens, cfg.Prices)
-	cov.Tokens = mergeTokens(cov.Tokens, tokens)
 	cov.Confirm = use
 
 	kept := make([]Finding, 0, len(findings))
@@ -357,20 +317,16 @@ func lineOffset(section string, line int) int {
 	return -1
 }
 
-// parseVerdict reads a verdict object, fenced or not. ok is false for
-// anything else, including a verdict that is neither confirm nor refute.
-func parseVerdict(content string) (verdict, bool) {
-	content = strings.TrimSpace(content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
+// parseVerdict reads a verdict object, fenced or not. Anything else is an
+// error, including a verdict that is neither confirm nor refute.
+func parseVerdict(content string) (verdict, error) {
 	var v verdict
-	if json.Unmarshal([]byte(strings.TrimSpace(content)), &v) != nil {
-		return verdict{}, false
+	if err := json.Unmarshal([]byte(unfence(content)), &v); err != nil {
+		return verdict{}, err
 	}
 	v.Verdict = strings.ToLower(strings.TrimSpace(v.Verdict))
 	if v.Verdict != "confirm" && v.Verdict != "refute" {
-		return verdict{}, false
+		return verdict{}, fmt.Errorf("unknown verdict %q", v.Verdict)
 	}
-	return v, true
+	return v, nil
 }

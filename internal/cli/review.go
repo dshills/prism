@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -485,12 +486,17 @@ var reviewUnstagedCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		intent, err := intentFor(cmd, "unstaged", "")
+		if err != nil {
+			return err
+		}
 		diff, err := gitctx.Unstaged(cmd.Context(), buildDiffOpts(cfg))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -504,12 +510,17 @@ var reviewStagedCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		intent, err := intentFor(cmd, "staged", "")
+		if err != nil {
+			return err
+		}
 		diff, err := gitctx.Staged(cmd.Context(), buildDiffOpts(cfg))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -528,12 +539,17 @@ var reviewCommitCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		intent, err := intentFor(cmd, "commit", args[0])
+		if err != nil {
+			return err
+		}
 		diff, err := gitctx.Commit(cmd.Context(), args[0], flagParent, buildDiffOpts(cfg))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -560,17 +576,25 @@ var reviewRangeCmd = &cobra.Command{
 			return nil
 		}
 
+		if flagPerCommit && flagIntent != "" {
+			return errors.New("--intent checks a whole change, so it does not go with --per-commit")
+		}
 		if flagPerCommit {
 			runPerCommitReview(cmd.Context(), args[0], cfg)
 			return nil
 		}
 
+		intent, err := intentFor(cmd, "range", args[0])
+		if err != nil {
+			return err
+		}
 		diff, err := gitctx.Range(cmd.Context(), args[0], flagMergeBase, buildDiffOpts(cfg))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -592,6 +616,13 @@ var reviewSnippetCmd = &cobra.Command{
 			return err
 		}
 
+		if flagIntent == intentStdin {
+			return errors.New("--intent - does not apply here: stdin is the snippet")
+		}
+		intent, err := intentFor(cmd, "snippet", "")
+		if err != nil {
+			return err
+		}
 		content, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error reading stdin: %v\n", err)
@@ -621,6 +652,7 @@ var reviewSnippetCmd = &cobra.Command{
 			exitCode = ExitRuntimeError
 			return nil
 		}
+		diff.Intent = intent
 		runReview(cmd.Context(), diff, cfg)
 		return nil
 	},
@@ -712,6 +744,13 @@ func init() {
 	} {
 		addReviewFlags(cmd)
 	}
+
+	// What was asked for: every mode that reviews a change
+	addIntentFlag(reviewUnstagedCmd, "")
+	addIntentFlag(reviewStagedCmd, "")
+	addIntentFlag(reviewCommitCmd, `, or "commits" for the commit's message`)
+	addIntentFlag(reviewRangeCmd, `, or "commits" for the commits' messages`)
+	addIntentFlag(reviewSnippetCmd, " (not -)")
 
 	// Codebase-specific flags
 	reviewCodebaseCmd.Flags().IntVar(&flagMaxFindingsPerFile, "max-findings-per-file", 10, "Maximum findings per file")

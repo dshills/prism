@@ -56,10 +56,13 @@ type Coverage struct {
 	Fallback *FallbackUse `json:"fallback,omitempty"`
 	// Confirm records the second-opinion check of blocking findings
 	// (confirmBlocking), when one ran.
-	Confirm        *ConfirmUse `json:"confirm,omitempty"`
-	TruncatedBytes int         `json:"truncatedBytes"`
-	Skipped        []Skip      `json:"skipped"`
-	Complete       bool        `json:"complete"`
+	Confirm *ConfirmUse `json:"confirm,omitempty"`
+	// Intent records the check of the change against what was asked for,
+	// when one was made.
+	Intent         *IntentUse `json:"intent,omitempty"`
+	TruncatedBytes int        `json:"truncatedBytes"`
+	Skipped        []Skip     `json:"skipped"`
+	Complete       bool       `json:"complete"`
 }
 
 // FallbackUse records that a fallback provider reviewed, and why.
@@ -237,6 +240,15 @@ func (c Coverage) IncompleteLine() string {
 		parts = append(parts, s.Target+": "+s.Reason)
 	}
 	return "INCOMPLETE: not everything was reviewed — " + strings.Join(parts, "; ")
+}
+
+// IntentLine says that the change was checked against what was asked for, or
+// is empty when it was not.
+func (c Coverage) IntentLine() string {
+	if c.Intent == nil {
+		return ""
+	}
+	return fmt.Sprintf("Checked against what was asked: %d not met, %d not asked for", c.Intent.Unmet, c.Intent.Unrequested)
 }
 
 func reviewerLabel(rs []Reviewer) string {

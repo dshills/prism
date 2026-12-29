@@ -17,6 +17,7 @@ import (
 	"github.com/dshills/prism/internal/cache"
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/gitctx"
+	"github.com/dshills/prism/internal/redact"
 	"github.com/dshills/prism/internal/review"
 	"github.com/spf13/cobra"
 )
@@ -28,6 +29,7 @@ var (
 	hookRunFailOn    string
 	hookRunMaxRounds int
 	hookRunTimeout   time.Duration
+	hookNoIntent     bool // of both install and run
 )
 
 const (
@@ -79,8 +81,11 @@ func agentHookPath(ctx context.Context, agent, scope string) (string, error) {
 
 // agentHookCommand is the command the agent runs. A project's hooks reach
 // everyone who works on it, so where prism is not installed it does nothing.
-func agentHookCommand(failOn string) string {
+func agentHookCommand(failOn string, noIntent bool) string {
 	cmd := agenthook.Command + " --fail-on " + failOn
+	if noIntent {
+		cmd += " --no-intent"
+	}
 	if runtime.GOOS == "windows" {
 		return cmd
 	}
@@ -96,11 +101,14 @@ func installAgentHook(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	if err := editAgentHooks(path, func(data []byte) ([]byte, error) {
-		return agenthook.Install(data, agentHookCommand(hookFailOn))
+		return agenthook.Install(data, agentHookCommand(hookFailOn, hookNoIntent))
 	}); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(w, "Installed prism in %s: it reviews each change when the agent finishes, and sends it back for findings at or above %s.\n", path, hookFailOn)
+	if !hookNoIntent {
+		_, _ = fmt.Fprintln(w, "It also checks the change against your prompts, which are sent to the review model for that; --no-intent turns this off.")
+	}
 	if hookAgent == "codex" {
 		_, _ = fmt.Fprintln(w, "Codex runs a new hook only once you trust it: run /hooks in Codex.")
 	}
@@ -218,9 +226,14 @@ func handleHook(ctx context.Context, r io.Reader) (agenthook.Reply, error) {
 		return none, err
 	}
 	session := loadSession(path)
-	if session.Base, err = gitctx.SessionBase(ctx, session.Base); err != nil {
+	base, err := gitctx.SessionBase(ctx, session.Base, session.Started)
+	if err != nil {
 		return none, err
 	}
+	if session.Base == "" {
+		session.Begin(base, time.Now())
+	}
+	session.Base = base
 	diff, err := gitctx.Range(ctx, session.Base, false, buildDiffOpts(cfg))
 	if err != nil {
 		return none, err
@@ -230,6 +243,9 @@ func handleHook(ctx context.Context, r io.Reader) (agenthook.Reply, error) {
 	if event.Name == agenthook.EventPrompt {
 		pruneSessions(filepath.Dir(path))
 		session.Prompted(change)
+		if !hookNoIntent {
+			session.Asked(redact.Secrets(event.Prompt))
+		}
 		return none, saveSession(path, session)
 	}
 	if strings.TrimSpace(diff.Diff) == "" {
@@ -237,6 +253,9 @@ func handleHook(ctx context.Context, r io.Reader) (agenthook.Reply, error) {
 	}
 	if !session.Stopping(event, change) {
 		return none, saveSession(path, session)
+	}
+	if !hookNoIntent {
+		diff.Intent = session.Intent()
 	}
 	report, err := reviewDiff(ctx, diff, cfg)
 	if err != nil {
@@ -259,9 +278,7 @@ func handleHook(ctx context.Context, r io.Reader) (agenthook.Reply, error) {
 			reply.SystemMessage = strings.TrimSpace(reply.SystemMessage + "\nprism: " + line)
 		}
 		if len(blocking) == 0 && !report.Coverage.Incomplete() {
-			// Reviewed and clean: what is committed is behind us, and later
-			// reviews start from it.
-			if err := settleCommits(ctx, &session, cfg); err != nil {
+			if err := beginNext(ctx, &session, cfg); err != nil {
 				return none, err
 			}
 		}
@@ -269,18 +286,22 @@ func handleHook(ctx context.Context, r io.Reader) (agenthook.Reply, error) {
 	return reply, saveSession(path, session)
 }
 
-// settleCommits moves the session's base up to HEAD, with the change that is
-// left (what is not committed) settled.
-func settleCommits(ctx context.Context, s *agenthook.Session, cfg config.Config) error {
-	head, err := gitctx.SessionBase(ctx, "")
+// beginNext follows a clean review: when all of the change is committed, the
+// next one starts at HEAD. While something is uncommitted the change goes on,
+// so that the diff and the prompts always cover the same work.
+func beginNext(ctx context.Context, s *agenthook.Session, cfg config.Config) error {
+	head, err := gitctx.SessionBase(ctx, "", time.Time{})
 	if err != nil || head == s.Base {
 		return err
 	}
-	diff, err := gitctx.Range(ctx, head, false, buildDiffOpts(cfg))
+	rest, err := gitctx.Range(ctx, head, false, buildDiffOpts(cfg))
 	if err != nil {
 		return err
 	}
-	s.Base, s.Settled = head, changeID(diff)
+	if strings.TrimSpace(rest.Diff) == "" {
+		s.Begin(head, time.Now())
+		s.Settled = changeID(rest)
+	}
 	return nil
 }
 
@@ -336,6 +357,9 @@ func init() {
 	f.StringVar(&hookRunFailOn, "fail-on", "high", "Send the agent back for findings at or above this severity (low, medium, high)")
 	f.IntVar(&hookRunMaxRounds, "max-rounds", defaultMaxRounds, "Most times in a row the agent is sent back")
 	f.DurationVar(&hookRunTimeout, "timeout", defaultHookTimeout, "Longest the review may take before the agent carries on without it")
+	for _, c := range []*cobra.Command{hookInstallCmd, hookRunCmd} {
+		c.Flags().BoolVar(&hookNoIntent, "no-intent", false, "Do not check the change against the person's prompts (with --agent)")
+	}
 	hookRunCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return fmt.Errorf("%w: %w", errNotBlocking, err)
 	})

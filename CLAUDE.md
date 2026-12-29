@@ -56,6 +56,10 @@ type Reviewer interface {
 
 IDs are fingerprints of `path + category + normalized evidence + enclosing declaration` (`internal/review/fingerprint.go`). The declaration is the nearest line at or above the evidence that starts one (git's hunk-header rule), taken from the hunk or from the hunk header, so it does not depend on diff context size. The same issue keeps its ID when the model rewords the title or lines shift, and identical code in two functions gets two IDs. Two findings on the same code in the same declaration and category share an ID (deduplication matches ID + title + start line, so both are kept). Findings without evidence fall back to `path + title + start line`. SARIF emits the ID under `partialFingerprints["prismFindingId/v1"]`.
 
+### Intent
+
+`gitctx.DiffResult.Intent` is what was asked for (`--intent`, or the prompts of an agent hook's session). `checkIntent` (`internal/review/intent.go`), called by `FinalizeFindings`, puts the whole change and the request to the review model in one question (`asker`, `ask.go`, shared with `confirmBlocking`) and reports category `intent` findings: unmet requirements (no location; ID from the quoted requirement) and unrequested changes (verified like others). `CategoryIntent` is deliberately not in `knownCategories`, which is what ordinary reviews may report.
+
 ### Suppression
 
 Every review path ends in `review.FinalizeFindings`: verify findings, drop those accepted by an inline `prism:ignore` comment (`internal/review/ignore.go`) or the repo's `.prism-baseline.json` (`internal/review/baseline.go`), then apply `maxFindings`. Suppressed findings go in `Report.Suppressed`, never in `Findings`, so they don't affect the exit code. The CLI keeps each repo's last report in the cache dir (`reports/`), so `prism baseline add <id>` can record what the ID was.

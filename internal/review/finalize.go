@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/gitctx"
@@ -19,13 +20,29 @@ import (
 // accepting a finding takes effect on the next run even when it is replayed.
 // An unreadable baseline is an error, not an empty one.
 //
+// A change that comes with what was asked for (diff.Intent) is also checked
+// against it, and the differences reported among the findings.
+//
 // With confirmBlocking set, the findings left that would block the run are
 // then checked by a second model, and the ones it refutes discarded; its
 // calls and tokens are added to cov (which may be nil).
 func FinalizeFindings(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, cov *Coverage) ([]Finding, []Discard, []Suppression, error) {
-	findings = dropBelow(findings, cfg.MinSeverity)
+	if cov == nil {
+		cov = &Coverage{}
+	}
+	defer cov.Finalize() // the checks below can add skips
+	unmet, unrequested, err := checkIntent(ctx, diff, cfg, cov)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	findings = dropBelow(slices.Concat(findings, unrequested), cfg.MinSeverity)
 	files := reviewedFiles(ctx, diff)
 	findings, discarded := verifyFindings(ctx, findings, diff, cfg, files)
+	if len(unmet)+len(unrequested) > 0 {
+		// An unmet requirement has no code to verify.
+		findings = append(findings, dropBelow(unmet, cfg.MinSeverity)...)
+		SortFindings(findings)
+	}
 
 	baseline, err := LoadBaseline(BaselinePath(cfg, diff.Repo.Root))
 	if err != nil {
@@ -38,9 +55,6 @@ func FinalizeFindings(ctx context.Context, findings []Finding, diff gitctx.DiffR
 	findings, accepted := applyBaseline(findings, baseline)
 	suppressed := append(append([]Suppression{}, inline...), accepted...)
 
-	if cov == nil {
-		cov = &Coverage{}
-	}
 	findings, refuted, err := confirmBlocking(ctx, findings, diff, cfg, cov)
 	if err != nil {
 		return nil, nil, nil, err

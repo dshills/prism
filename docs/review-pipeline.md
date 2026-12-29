@@ -56,6 +56,26 @@ Besides your own `exclude` patterns, prism leaves out content a model has nothin
 
 Each file left out is listed in `coverage.excluded` with its reason, and in the text footer (`Excluded 3 files not worth reviewing: go.sum (lockfile), …`). Leaving them out is policy, not a gap, so it doesn't make the review incomplete. To review them anyway, set `autoExclude: false` or pass `--no-auto-exclude`. Files matching `privacy.redactPaths` are also omitted before any LLM call and listed in `coverage.excluded` with reason `redacted` (unaffected by `--no-auto-exclude` or `--no-redact`).
 
+## Checking Against What Was Asked
+
+`--intent` also checks the change against what was asked for: a spec, a plan, an issue, or the commits' or pull request's own description.
+
+```bash
+prism review staged --intent plan.md
+gh issue view 42 | prism review range origin/main..HEAD --intent -
+prism review range origin/main..HEAD --intent commits
+prism github 42 --intent pr
+```
+
+One extra model call sees the request and the whole change, and reports two kinds of findings under the category `intent`:
+
+- **Requirements not met**, `high` when something clearly asked for is missing or done differently. Each quotes the request; one whose quote is not in it is dropped. These findings are in no file: `locations` is empty, and text output says `(whole change)`. GitHub code scanning does not take SARIF results without a location.
+- **Changes nobody asked for**, at most `medium`, located by quoted code and verified like any other finding.
+
+They have stable IDs, count toward `--fail-on`, and can be accepted with the baseline (or `prism:ignore intent` for code). `--confirm-blocking` does not apply to them. `coverage.intent` records the check. If the check fails, the review stands but is reported as incomplete. When the diff was cut at `maxDiffBytes` or `redactPaths` left part of it out, requirements are not judged, since the missing part may meet them.
+
+The request is at most 64 KB, is redacted like the diff, and is sent to the same model. The check does not apply to `codebase` reviews or `--per-commit`.
+
 ## Finding Verification
 
 Models sometimes quote code that isn't there, or claim that working code doesn't compile. Before reporting findings, prism checks each one:

@@ -147,3 +147,23 @@ func TestInstall_NewAndBrokenFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestSession_Intent(t *testing.T) {
+	s := Session{}
+	if s.Intent() != "" {
+		t.Error("nothing was asked yet")
+	}
+	s.Asked("first")
+	s.Asked("  ")
+	s.Asked(strings.Repeat("é", maxPromptBytes))
+	if got := s.Intent(); !strings.Contains(got, "first") || !strings.Contains(got, "[...]") || len(s.Prompts) != 2 {
+		t.Errorf("%d prompts, intent %.200s", len(s.Prompts), got)
+	}
+	for range 10 {
+		s.Asked(strings.Repeat("x", maxPromptBytes))
+	}
+	s.Asked("last")
+	if got := s.Intent(); strings.Contains(got, "first") || !strings.Contains(got, "last") || len(got) > maxPromptsBytes+1000 {
+		t.Errorf("%d bytes kept", len(got))
+	}
+}

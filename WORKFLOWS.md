@@ -63,6 +63,14 @@ prism hook install --agent claude              # this repository
 prism hook install --agent codex --scope user  # every project
 ```
 
+## Check a change against its plan
+
+Find what the plan asked for and the change lacks, and what the change does that nobody asked for:
+
+```bash
+prism review range origin/main..HEAD --intent plan.md
+```
+
 ## Pre-commit hook (automatic)
 
 The most seamless integration — every commit gets reviewed, whether you or Claude Code made the changes:

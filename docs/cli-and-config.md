@@ -50,6 +50,7 @@ All review subcommands (and `prism github`) accept these flags:
 | `--fail-on` | Fail threshold (`none`, `low`, `medium`, `high`) | `none` |
 | `--min-severity` | Lowest severity to report (`none`, `low`, `medium`, `high`). The model is told not to write anything below it, which saves output tokens, and anything below it is dropped. Agents usually set it to their `--fail-on` | `none` |
 | `--confirm-blocking` | `provider:model` asked for a second opinion on each finding at or above `--fail-on`. Refuted findings move to `discarded` with the checker's reason, and a failed check keeps its finding. Up to 20 checks a review, verdicts cached; `coverage.confirm` reports them | |
+| `--intent` | Also check the change against what was asked for: a file, `-` for stdin, `commits` (commit and range reviews) or `pr` (`prism github`). See [Checking Against What Was Asked](review-pipeline.md#checking-against-what-was-asked) |
 | `--reasoning-effort` | How hard a reasoning model thinks before it answers (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), sent as Anthropic `output_config.effort`, OpenAI/Wafer/OpenRouter/Ollama `reasoning_effort`, Gemini 3+ `thinkingLevel`, or Gemini 2.5 `thinkingBudget`. A level the model refuses is dropped for that review. Lower effort is faster and uses fewer tokens | model's default |
 | `--max-findings` | Maximum number of findings. A chunked review asks each chunk for twice its even share (at least 10), not the whole limit | `50` |
 | `--context-lines` | Context lines in diff | `3` |
@@ -91,7 +92,9 @@ A setting prism can't use fails the run with exit 2 before any model is called, 
 
 The rest of the file is kept, and `prism hook uninstall --agent …` removes only prism's entries. Codex runs a new hook only after you trust it with `/hooks`.
 
-What is reviewed is everything since the session began or was last reviewed clean: commits, uncommitted changes and new files, including edits you make meanwhile. A turn that changes nothing costs nothing. Each finding is raised once per session: the agent fixes it or says why it is wrong, and you are told what stayed open. The agent is sent back at most three times in a row (`--max-rounds` of `prism hook run`, the command the agent runs). When a review fails or takes over nine minutes (`--timeout`), the agent finishes as usual and you see why the change was not reviewed.
+What is reviewed is everything since the session began, or since all of it was last committed and reviewed clean: commits, uncommitted changes and new files, including edits you make meanwhile. A turn that changes nothing costs nothing. Each finding is raised once per session: the agent fixes it or says why it is wrong, and you are told what stayed open. The agent is sent back at most three times in a row (`--max-rounds` of `prism hook run`, the command the agent runs). The change is also checked against your prompts of the session ([`--intent`](review-pipeline.md#checking-against-what-was-asked)). For that the prompts, with secrets redacted, are kept in prism's cache directory and sent to the review model. `prism hook install --agent … --no-intent` turns this off.
+
+When a review fails or takes over nine minutes (`--timeout`), the agent finishes as usual and you see why the change was not reviewed.
 
 ### Mode-Specific Flags
 

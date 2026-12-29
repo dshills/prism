@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dshills/prism/internal/review"
 )
@@ -24,6 +25,8 @@ type Event struct {
 	Cwd       string `json:"cwd"`
 	// StopHookActive is set on a Stop that ends a turn a Stop hook continued.
 	StopHookActive bool `json:"stop_hook_active"`
+	// Prompt is what the person asked for, on EventPrompt.
+	Prompt string `json:"prompt"`
 }
 
 // maxEventBytes bounds an event: a prompt can carry pasted files.
@@ -59,6 +62,11 @@ type Reply struct {
 type Session struct {
 	// Base is the revision the session's change starts from.
 	Base string `json:"base"`
+	// Started is when the change began. Commits older than it are not part
+	// of the change.
+	Started time.Time `json:"started"`
+	// Prompts are what the person asked for since Started, oldest first.
+	Prompts []string `json:"prompts,omitempty"`
 	// Settled fingerprints the change as it was when nothing more was to be
 	// done about it: reviewed, or already there before the agent began. The
 	// same change is not reviewed again.
@@ -80,6 +88,47 @@ func (s *Session) Prompted(change string) {
 	if !s.Working {
 		s.Settled, s.Working = change, true
 	}
+}
+
+// Limits on what is kept of the person's prompts, which can hold pasted files.
+const (
+	maxPromptBytes  = 6 << 10
+	maxPromptsBytes = 24 << 10
+)
+
+// Asked keeps prompt, already redacted, as part of what the change is for.
+// The oldest prompts make room for new ones.
+func (s *Session) Asked(prompt string) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return
+	}
+	if len(prompt) > maxPromptBytes {
+		prompt = strings.ToValidUTF8(prompt[:maxPromptBytes], "") + " [...]"
+	}
+	s.Prompts = append(s.Prompts, prompt)
+	total := 0
+	for i := len(s.Prompts) - 1; i >= 0; i-- {
+		if total += len(s.Prompts[i]); total > maxPromptsBytes {
+			s.Prompts = slices.Clone(s.Prompts[i+1:])
+			break
+		}
+	}
+}
+
+// Intent is what the person asked for, as one text; empty when not known.
+func (s *Session) Intent() string {
+	var b strings.Builder
+	for i, p := range s.Prompts {
+		fmt.Fprintf(&b, "Message %d from the person to the coding agent:\n%s\n\n", i+1, p)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// Begin starts a new change at base, as when all of the last one is
+// committed and reviewed clean.
+func (s *Session) Begin(base string, now time.Time) {
+	s.Base, s.Started, s.Prompts = base, now, nil
 }
 
 // Stopping records that the agent wants to stop, and reports whether its

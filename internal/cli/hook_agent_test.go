@@ -30,6 +30,12 @@ func hookServer(t *testing.T, fail *bool) *int {
 		if strings.Contains(string(body), "+// BUG") {
 			content = `[{"severity":"high","category":"bug","title":"It is wrong","message":"This breaks.","suggestion":"Fix it.","confidence":0.9,"path":"new.go","startLine":3,"endLine":3,"evidence":"// BUG"}]`
 		}
+		if strings.Contains(string(body), "BEGIN REQUEST") {
+			if !strings.Contains(string(body), "do it") {
+				t.Errorf("the check was not given the prompt: %s", body)
+			}
+			content = `{"unmet":[],"unrequested":[]}`
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": content}}},
 		})

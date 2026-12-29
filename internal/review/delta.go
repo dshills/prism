@@ -277,7 +277,11 @@ func ApplyDelta(report *Report, prior *PriorReview, since string, reviewed []str
 		if present[f.ID] {
 			continue
 		}
-		if delta.Incomplete || (inScope != nil && !inScope[findingPath(f)]) {
+		covered := inScope == nil || inScope[findingPath(f)]
+		if f.Category == CategoryIntent {
+			covered = report.Coverage.Intent != nil // checked against what was asked this time too
+		}
+		if delta.Incomplete || !covered {
 			delta.OutOfScope++
 			continue
 		}

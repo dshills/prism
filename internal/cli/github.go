@@ -58,6 +58,11 @@ var githubCmd = &cobra.Command{
 			ctx = context.Background()
 		}
 
+		intent, err := readIntent(cmd.InOrStdin(), intentPR)
+		if err != nil {
+			return err
+		}
+
 		// Fetch PR diff
 		fmt.Fprintf(os.Stderr, "Fetching PR #%d from %s/%s...\n", prNumber, owner, repo)
 		diff, err := ghClient.GetPRDiff(ctx, owner, repo, prNumber)
@@ -74,6 +79,19 @@ var githubCmd = &cobra.Command{
 
 		// The same path filters, exclusions and size limit as a local diff.
 		diffResult := gitctx.FromDiff(diff, "github-pr", fmt.Sprintf("#%d", prNumber), buildDiffOpts(cfg))
+
+		diffResult.Intent = intent
+		if flagIntent == intentPR {
+			pr, err := ghClient.GetPR(ctx, owner, repo, prNumber)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				exitCode = ExitRuntimeError
+				return nil
+			}
+			if diffResult.Intent, err = checkedIntent(pr.Title + "\n\n" + pr.Body); err != nil {
+				return err
+			}
+		}
 
 		if flagNoRedact {
 			cfg.Privacy.RedactSecrets = config.Bool(false)
@@ -140,6 +158,7 @@ var githubCmd = &cobra.Command{
 
 func init() {
 	addReviewFlags(githubCmd)
+	addIntentFlag(githubCmd, `, or "pr" for the pull request's title and description`)
 	githubCmd.PersistentFlags().StringVar(&flagGHOwner, "owner", "", "GitHub repository owner (auto-detected if omitted)")
 	githubCmd.PersistentFlags().StringVar(&flagGHRepo, "repo", "", "GitHub repository name (auto-detected if omitted)")
 	githubCmd.PersistentFlags().BoolVar(&flagGHDryRun, "dry-run", false, "Run without posting to GitHub")

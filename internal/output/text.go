@@ -99,6 +99,8 @@ func (t *TextWriter) Write(w io.Writer, report *review.Report) error {
 
 func formatLocation(loc review.Location) string {
 	switch {
+	case loc.Path == "":
+		return "(whole change)" // a requirement not met is in no file
 	case loc.Lines.Start <= 0:
 		return loc.Path
 	case loc.Lines.End <= loc.Lines.Start:
@@ -126,7 +128,7 @@ func writeTextFooter(ew *errWriter, report *review.Report) error {
 		ew.printf("\nDiscarded %d finding(s) that failed verification:\n", n)
 		for _, d := range report.Discarded {
 			loc := primaryLocation(d.Finding)
-			ew.printf("  %s:%d  %s — %s\n", loc.Path, loc.Lines.Start, d.Finding.Title, d.Reason)
+			ew.printf("  %s  %s — %s\n", formatLocation(loc), d.Finding.Title, d.Reason)
 		}
 	}
 	// A comparison with an earlier review (--since) says what changed.
@@ -134,7 +136,7 @@ func writeTextFooter(ew *errWriter, report *review.Report) error {
 		ew.printf("\n%s\n", d.DeltaLine())
 		for _, f := range d.Resolved {
 			loc := primaryLocation(f)
-			ew.printf("  resolved  %s:%d  %s\n", loc.Path, loc.Lines.Start, f.Title)
+			ew.printf("  resolved  %s  %s\n", formatLocation(loc), f.Title)
 		}
 	}
 	// Accepted findings are listed too, so the report says what it left out.
@@ -142,7 +144,7 @@ func writeTextFooter(ew *errWriter, report *review.Report) error {
 		ew.printf("\nSuppressed %d accepted finding(s):\n", n)
 		for _, s := range report.Suppressed {
 			loc := primaryLocation(s.Finding)
-			ew.printf("  %s:%d  %s — %s%s\n", loc.Path, loc.Lines.Start, s.Finding.Title, suppressionSource(s), suppressionReason(s))
+			ew.printf("  %s  %s — %s%s\n", formatLocation(loc), s.Finding.Title, suppressionSource(s), suppressionReason(s))
 		}
 	}
 	ew.println("")
@@ -150,6 +152,9 @@ func writeTextFooter(ew *errWriter, report *review.Report) error {
 		ew.println(line)
 	}
 	if line := report.Coverage.TokensLine(); line != "" {
+		ew.println(line)
+	}
+	if line := report.Coverage.IntentLine(); line != "" {
 		ew.println(line)
 	}
 	if line := report.Coverage.ExcludedLine(); line != "" {
