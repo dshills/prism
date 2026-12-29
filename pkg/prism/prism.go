@@ -67,6 +67,7 @@ type ReviewOptions struct {
 	MinSeverity        string
 	ReasoningEffort    string
 	ConfirmBlocking    string
+	Confirm            string
 	MaxFindings        int
 	MaxFindingsPerFile int
 	ContextLines       int
@@ -243,6 +244,9 @@ func configFromOptions(opts ReviewOptions) config.Config {
 	}
 	if opts.ReasoningEffort != "" {
 		cfg.ReasoningEffort = opts.ReasoningEffort
+	}
+	if opts.Confirm != "" {
+		cfg.Confirm = opts.Confirm
 	}
 	if opts.ConfirmBlocking != "" {
 		cfg.ConfirmBlocking = opts.ConfirmBlocking

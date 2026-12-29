@@ -181,6 +181,9 @@ type Report struct {
 type Discard struct {
 	Finding Finding `json:"finding"`
 	Reason  string  `json:"reason"`
+	// Refuted is set when a second model refuted the finding (confirm,
+	// confirmBlocking), rather than a check against the code.
+	Refuted bool `json:"refuted,omitempty"`
 }
 
 // ComputeSummary calculates the summary from findings.

@@ -23,8 +23,8 @@ import (
 // A change that comes with what was asked for (diff.Intent) is also checked
 // against it, and the differences reported among the findings.
 //
-// With confirmBlocking set, the findings left that would block the run are
-// then checked by a second model, and the ones it refutes discarded; its
+// With confirm set, the findings left (with confirmBlocking, those of them
+// that would block the run) are then checked by a second model, and the ones it refutes discarded; its
 // calls and tokens are added to cov (which may be nil).
 func FinalizeFindings(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, cov *Coverage) ([]Finding, []Discard, []Suppression, error) {
 	if cov == nil {
@@ -55,7 +55,7 @@ func FinalizeFindings(ctx context.Context, findings []Finding, diff gitctx.DiffR
 	findings, accepted := applyBaseline(findings, baseline)
 	suppressed := append(append([]Suppression{}, inline...), accepted...)
 
-	findings, refuted, err := confirmBlocking(ctx, findings, diff, cfg, cov)
+	findings, refuted, err := confirmFindings(ctx, findings, diff, cfg, cov)
 	if err != nil {
 		return nil, nil, nil, err
 	}

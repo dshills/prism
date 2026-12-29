@@ -11,6 +11,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 ```
 
 - **Models:** `provider:model`, optionally `@effort`. `--efforts` tries each model given without an `@effort` at each listed level (`default` is the model's own). With no `--models`, your configured provider, model and effort are evaluated.
+- **Checkers:** `provider:model+provider:model` has the first model's findings checked by the second, as [`--confirm`](cli-and-config.md#review-flags) does in a review. `--confirm provider:model` does it for every model given without one. The report compares the scores without and with the checker over the same reviews, so nothing is reviewed twice: how many findings it refuted, and what that did to bugs caught, precision and false positives on correct changes. A review in which a check failed counts as failed.
 - **The corpus:** the bugs are of these kinds:
   - concurrency (races, deadlocks, leaked goroutines);
   - security (SQL injection, path traversal, a missing ownership check);

@@ -72,7 +72,7 @@ One extra model call sees the request and the whole change, and reports two kind
 - **Requirements not met**, `high` when something clearly asked for is missing or done differently. Each quotes the request; one whose quote is not in it is dropped. These findings are in no file: `locations` is empty, and text output says `(whole change)`. GitHub code scanning does not take SARIF results without a location.
 - **Changes nobody asked for**, at most `medium`, located by quoted code and verified like any other finding.
 
-They have stable IDs, count toward `--fail-on`, and can be accepted with the baseline (or `prism:ignore intent` for code). `--confirm-blocking` does not apply to them. `coverage.intent` records the check. If the check fails, the review stands but is reported as incomplete. When the diff was cut at `maxDiffBytes` or `redactPaths` left part of it out, requirements are not judged, since the missing part may meet them.
+They have stable IDs, count toward `--fail-on`, and can be accepted with the baseline (or `prism:ignore intent` for code). `--confirm` and `--confirm-blocking` do not apply to them. `coverage.intent` records the check. If the check fails, the review stands but is reported as incomplete. When the diff was cut at `maxDiffBytes` or `redactPaths` left part of it out, requirements are not judged, since the missing part may meet them.
 
 The request is at most 64 KB, is redacted like the diff, and is sent to the same model. The check does not apply to `codebase` reviews or `--per-commit`.
 

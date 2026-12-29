@@ -254,3 +254,22 @@ func titlesOf(fs []Finding) []string {
 	}
 	return out
 }
+
+// confirm checks every finding, with or without a gate, and takes the place
+// of confirmBlocking.
+func TestConfirm_All(t *testing.T) {
+	c := &checker{}
+	useProvider(t, c)
+	cfg := confirmConfig(t)
+	cfg.Confirm, cfg.FailOn = "mock:checker", "none"
+	findings := blockingFindings()
+	findings[2].Title = "wrong too"
+	var cov Coverage
+	kept, discarded, _, err := FinalizeFindings(context.Background(), findings, gitctx.DiffResult{Diff: fileDiff("a.go", "x := load()")}, cfg, &cov)
+	if err != nil || len(kept) != 1 || len(discarded) != 2 || !discarded[1].Refuted || c.calls() != 3 {
+		t.Errorf("kept %v, discarded %+v, err %v", titlesOf(kept), discarded, err)
+	}
+	if line := cov.ConfirmLine(); line != "Second opinion by mock/checker: 3 checked, 2 refuted" {
+		t.Errorf("line %q", line)
+	}
+}

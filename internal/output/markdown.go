@@ -33,6 +33,9 @@ func (m *MarkdownWriter) Write(w io.Writer, report *review.Report) error {
 	if line := report.Coverage.TokensLine(); line != "" {
 		ew.printf("_%s_\n\n", line)
 	}
+	if line := report.Coverage.ConfirmLine(); line != "" {
+		ew.printf("_%s_\n\n", line)
+	}
 	if line := report.Coverage.IntentLine(); line != "" {
 		ew.printf("_%s_\n\n", line)
 	}

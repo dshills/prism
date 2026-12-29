@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	// maxConfirmations caps the second-opinion calls of one review; the
-	// most severe blocking findings are checked first, the rest kept as
-	// they are.
-	maxConfirmations = 20
+	// maxConfirmations and maxConfirmationsAll cap the second-opinion calls
+	// of one review, of its blocking findings or of them all; the most
+	// severe are checked first, the rest kept as they are.
+	maxConfirmations    = 20
+	maxConfirmationsAll = 50
 	// confirmConcurrency is how many checks run at once.
 	confirmConcurrency = 4
 	// maxConfirmContext is the most code sent with a finding, around its
@@ -31,7 +32,13 @@ const (
 	confirmVersion = 2
 )
 
-const confirmSystemPrompt = `You are a senior engineer checking one finding from an automated code review before it blocks a change.
+const confirmSystemPrompt = "You are a senior engineer checking one finding from an automated code review before it blocks a change.\n" + confirmTask
+
+// confirmAllSystemPrompt is for a check of every finding, most of which
+// block nothing.
+const confirmAllSystemPrompt = "You are a senior engineer checking one finding from an automated code review before it is reported.\n" + confirmTask
+
+const confirmTask = `
 
 Read the code and decide whether the finding is correct: the problem it describes exists in this code and matters.
 - Refute it when the code does not do what the finding claims, the problem is handled in the code shown, or the claim rests on an assumption the code contradicts.
@@ -50,16 +57,17 @@ var confirmOutput = &providers.Output{
 	}},
 }
 
-// ConfirmUse records the second-opinion check of blocking findings.
+// ConfirmUse records the second-opinion check of findings: the blocking ones
+// (confirmBlocking) or all of them (confirm).
 type ConfirmUse struct {
 	Reviewer Reviewer `json:"reviewer"`
-	// Checked is how many blocking findings were checked; Refuted how many
+	// Checked is how many findings were checked; Refuted how many
 	// of them were discarded. Failed checks keep their finding.
 	Checked int `json:"checked"`
 	Refuted int `json:"refuted"`
 	Failed  int `json:"failed,omitempty"`
-	// Unchecked is the blocking findings not checked, and kept as they
-	// are: over maxConfirmations, or in a file too large to send whole
+	// Unchecked is the findings left unchecked, and kept as they
+	// are: over the limit of checks, or in a file too large to send whole
 	// whose code at the finding could not be located.
 	Unchecked int `json:"unchecked,omitempty"`
 }
@@ -69,35 +77,57 @@ type verdict struct {
 	Reason  string `json:"reason"`
 }
 
-// confirmBlocking asks cfg.ConfirmBlocking's model for a second opinion on
-// each finding at or above failOn, the ones that block the agent. A refuted
+// confirmation is a configured second opinion: whom to ask, and about what.
+type confirmation struct {
+	setting, spec string
+	system        string
+	limit         int
+	applies       func(Finding) bool
+}
+
+// confirmationFor is the second opinion cfg asks for; ok is false for none.
+func confirmationFor(cfg config.Config) (c confirmation, ok bool) {
+	switch {
+	case cfg.Confirm != "":
+		return confirmation{"confirm", cfg.Confirm, confirmAllSystemPrompt, maxConfirmationsAll,
+			func(Finding) bool { return true }}, true
+	case cfg.ConfirmBlocking != "" && cfg.FailOn != "" && cfg.FailOn != "none":
+		return confirmation{"confirmBlocking", cfg.ConfirmBlocking, confirmSystemPrompt, maxConfirmations,
+			func(f Finding) bool { return MeetsThreshold(f.Severity, cfg.FailOn) }}, true
+	}
+	return confirmation{}, false
+}
+
+// confirmFindings asks a second model about each finding the configuration
+// wants checked: all of them, or those that block the agent. A refuted
 // finding is discarded with the model's reason; one whose check fails is
 // kept, since a broken check must not wave a real problem through. Verdicts
 // are cached by the finding and the code shown with it, so a re-review of
 // the same code does not pay again. The calls and tokens are added to cov.
-func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, cov *Coverage) ([]Finding, []Discard, error) {
-	if cfg.ConfirmBlocking == "" || cfg.FailOn == "" || cfg.FailOn == "none" {
+func confirmFindings(ctx context.Context, findings []Finding, diff gitctx.DiffResult, cfg config.Config, cov *Coverage) ([]Finding, []Discard, error) {
+	want, ok := confirmationFor(cfg)
+	if !ok {
 		return findings, nil, nil
 	}
-	var blocking []int
+	var chosen []int
 	for i, f := range findings {
 		if f.Category == CategoryIntent {
 			continue // the checker is not shown what was asked for
 		}
-		if MeetsThreshold(f.Severity, cfg.FailOn) {
-			blocking = append(blocking, i)
+		if want.applies(f) {
+			chosen = append(chosen, i)
 		}
 	}
-	if len(blocking) == 0 {
+	if len(chosen) == 0 {
 		return findings, nil, nil
 	}
-	providerName, model, err := parseModelSpec(cfg.ConfirmBlocking)
+	providerName, model, err := parseModelSpec(want.spec)
 	if err != nil {
-		return nil, nil, fmt.Errorf("confirmBlocking: %w", err)
+		return nil, nil, fmt.Errorf("%s: %w", want.setting, err)
 	}
 	checker, err := newProvider(providerName, model)
 	if err != nil {
-		return nil, nil, fmt.Errorf("confirmBlocking: creating provider: %w", err)
+		return nil, nil, fmt.Errorf("%s: creating provider: %w", want.setting, err)
 	}
 	ask := newAsker(Reviewer{Provider: providerName, Model: model}, checker, cfg, confirmConcurrency)
 
@@ -109,9 +139,9 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	}
 
 	use := &ConfirmUse{Reviewer: Reviewer{Provider: providerName, Model: model}}
-	if len(blocking) > maxConfirmations {
-		use.Unchecked = len(blocking) - maxConfirmations
-		blocking = blocking[:maxConfirmations] // findings come most severe first
+	if len(chosen) > want.limit {
+		use.Unchecked = len(chosen) - want.limit
+		chosen = chosen[:want.limit] // findings come most severe first
 	}
 
 	type result struct {
@@ -119,9 +149,9 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 		v         verdict
 		unlocated bool // the code could not be located; not checked
 	}
-	results := make([]result, len(blocking))
+	results := make([]result, len(chosen))
 	var wg sync.WaitGroup
-	for n, i := range blocking {
+	for n, i := range chosen {
 		wg.Add(1)
 		go func(n int, f Finding) {
 			defer wg.Done()
@@ -137,7 +167,7 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 			r := &results[n]
 			r.answer = ask.ask(ctx, question{
 				kind:      fmt.Sprintf("confirm=%d", confirmVersion),
-				system:    confirmSystemPrompt,
+				system:    want.system,
 				user:      user,
 				prefix:    code,
 				maxTokens: confirmMaxTokens(cfg.ReasoningEffort),
@@ -154,7 +184,7 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	}
 
 	refuted := map[int]string{}
-	for n, i := range blocking {
+	for n, i := range chosen {
 		r := results[n]
 		if r.unlocated {
 			use.Unchecked++
@@ -177,7 +207,7 @@ func confirmBlocking(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	var discarded []Discard
 	for i, f := range findings {
 		if reason, ok := refuted[i]; ok {
-			discarded = append(discarded, Discard{Finding: f, Reason: fmt.Sprintf("refuted by %s: %s", cfg.ConfirmBlocking, reason)})
+			discarded = append(discarded, Discard{Finding: f, Reason: fmt.Sprintf("refuted by %s: %s", want.spec, reason), Refuted: true})
 			continue
 		}
 		kept = append(kept, f)

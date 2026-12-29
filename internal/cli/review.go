@@ -42,6 +42,7 @@ var (
 	flagMinSeverity       string
 	flagReasoningEffort   string
 	flagConfirmBlocking   string
+	flagConfirm           string
 	flagMaxFindings       int
 	flagRules             string
 	flagBaseline          string
@@ -72,6 +73,7 @@ func addReviewFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&flagFailOn, "fail-on", "", "Fail on severity threshold (none, low, medium, high)")
 	cmd.Flags().StringVar(&flagMinSeverity, "min-severity", "", "Lowest severity to report (none, low, medium, high); the model is told not to write anything below it")
 	cmd.Flags().IntVar(&flagMaxFindings, "max-findings", 0, "Maximum number of findings")
+	cmd.Flags().StringVar(&flagConfirm, "confirm", "", "provider:model asked for a second opinion on every finding; refuted ones are discarded")
 	cmd.Flags().StringVar(&flagConfirmBlocking, "confirm-blocking", "", "provider:model asked for a second opinion on each finding at or above --fail-on; refuted ones are discarded")
 	cmd.Flags().StringVar(&flagReasoningEffort, "reasoning-effort", "", "How hard a reasoning model thinks (none, minimal, low, medium, high, xhigh, max); default: the model's own")
 	cmd.Flags().StringVar(&flagRules, "rules", "", "Rules file path")
@@ -106,6 +108,9 @@ func buildOverrides() map[string]string {
 	}
 	if flagReasoningEffort != "" {
 		m["reasoningEffort"] = flagReasoningEffort
+	}
+	if flagConfirm != "" {
+		m["confirm"] = flagConfirm
 	}
 	if flagConfirmBlocking != "" {
 		m["confirmBlocking"] = flagConfirmBlocking

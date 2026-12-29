@@ -54,8 +54,7 @@ type Coverage struct {
 	// Fallback is set when the configured provider failed and a fallback
 	// provider reviewed instead (all or part of the input).
 	Fallback *FallbackUse `json:"fallback,omitempty"`
-	// Confirm records the second-opinion check of blocking findings
-	// (confirmBlocking), when one ran.
+	// Confirm records the second-opinion check of findings, when one ran.
 	Confirm *ConfirmUse `json:"confirm,omitempty"`
 	// Intent records the check of the change against what was asked for,
 	// when one was made.
@@ -240,6 +239,23 @@ func (c Coverage) IncompleteLine() string {
 		parts = append(parts, s.Target+": "+s.Reason)
 	}
 	return "INCOMPLETE: not everything was reviewed — " + strings.Join(parts, "; ")
+}
+
+// ConfirmLine says what became of the second-opinion check, or is empty when
+// there was none.
+func (c Coverage) ConfirmLine() string {
+	u := c.Confirm
+	if u == nil {
+		return ""
+	}
+	line := fmt.Sprintf("Second opinion by %s/%s: %d checked, %d refuted", u.Reviewer.Provider, u.Reviewer.Model, u.Checked, u.Refuted)
+	if u.Failed > 0 {
+		line += fmt.Sprintf(", %d failed", u.Failed)
+	}
+	if u.Unchecked > 0 {
+		line += fmt.Sprintf(", %d not checked", u.Unchecked)
+	}
+	return line
 }
 
 // IntentLine says that the change was checked against what was asked for, or

@@ -18,6 +18,7 @@ import (
 var (
 	flagEvalModels   string
 	flagEvalEfforts  string
+	flagEvalConfirm  string
 	flagEvalCases    string
 	flagEvalTier     string
 	flagEvalRuns     int
@@ -44,6 +45,10 @@ Cases are tiered: easy ones are small changes with well-known bugs, hard
 ones need subtle semantics, a bug that spans files, or finding one bug in a
 large diff. --tier runs one tier; the report scores each.
 
+A model written provider:model+provider:model has its findings checked by the
+second one, as "prism review --confirm" does. The report then also says how
+the same reviews score without the check.
+
 --efforts tries each model given without an @effort at each listed effort
 ("default" is the model's own). With no --models, the configured provider,
 model and effort are evaluated.
@@ -51,7 +56,8 @@ model and effort are evaluated.
 Every review is a real, billed model call: --dry-run shows how many a run
 makes. Each case is built in a scratch git repository and reviewed as
 "prism review commit HEAD" would review it, without the cache, baseline,
-rules, fallback or severity floor, so the model alone is measured.
+rules, fallback or severity floor, so the model (with its checker, if it has
+one) alone is measured.
 
 Exit codes: 0 when every review completed, 5 when some failed, 4 when all
 did, 2 for bad arguments.`,
@@ -63,6 +69,7 @@ func init() {
 	f := evalCmd.Flags()
 	f.StringVar(&flagEvalModels, "models", "", "Models to compare, comma-separated: provider:model[@effort] (default: the configured one)")
 	f.StringVar(&flagEvalEfforts, "efforts", "", "Efforts to try each model without an @effort at, comma-separated (none, minimal, low, medium, high, xhigh, max, default)")
+	f.StringVar(&flagEvalConfirm, "confirm", "", "provider:model that checks the findings of each model given without a +checker, as --confirm does in a review")
 	f.StringVar(&flagEvalCases, "cases", "", "Case IDs to run, comma-separated (default: all; see --list-cases)")
 	f.StringVar(&flagEvalTier, "tier", "", "Only the cases of one tier: easy or hard (default: both)")
 	f.IntVar(&flagEvalRuns, "runs", 1, "Reviews of each case by each model; more runs average out a model's variance")
@@ -87,6 +94,16 @@ func runEval(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		exitCode = ExitUsageError
 		return err
+	}
+	if flagEvalConfirm != "" {
+		for i := range specs {
+			if specs[i].Confirm == "" {
+				if specs[i], err = eval.ParseSpec(specs[i].String() + "+" + flagEvalConfirm); err != nil {
+					exitCode = ExitUsageError
+					return fmt.Errorf("--confirm: %w", err)
+				}
+			}
+		}
 	}
 	if !slices.Contains([]string{"text", "json", "markdown"}, flagEvalFormat) {
 		exitCode = ExitUsageError

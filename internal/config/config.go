@@ -31,13 +31,16 @@ type Config struct {
 	// ConfirmBlocking is a "provider:model" asked for a second opinion on
 	// each finding at or above failOn; the ones it refutes are discarded.
 	// Empty: no check.
-	ConfirmBlocking string   `json:"confirmBlocking,omitempty"`
-	MaxFindings     int      `json:"maxFindings"`
-	ContextLines    int      `json:"contextLines"`
-	Include         []string `json:"include"`
-	Exclude         []string `json:"exclude"`
-	MaxDiffBytes    int      `json:"maxDiffBytes"`
-	ChunkBytes      int      `json:"chunkBytes,omitempty"`
+	ConfirmBlocking string `json:"confirmBlocking,omitempty"`
+	// Confirm is a "provider:model" asked for a second opinion on every
+	// finding, whatever its severity. It takes the place of ConfirmBlocking.
+	Confirm      string   `json:"confirm,omitempty"`
+	MaxFindings  int      `json:"maxFindings"`
+	ContextLines int      `json:"contextLines"`
+	Include      []string `json:"include"`
+	Exclude      []string `json:"exclude"`
+	MaxDiffBytes int      `json:"maxDiffBytes"`
+	ChunkBytes   int      `json:"chunkBytes,omitempty"`
 	// VerifyFindings checks findings against the code before reporting them
 	// (evidence and Go compile claims). nil means the default, true; a pointer
 	// so an explicit false in a config file is distinguishable from unset.
@@ -210,6 +213,9 @@ func Load(overrides map[string]string) (Config, error) {
 	if err := CheckEffort(cfg.ReasoningEffort); err != nil {
 		return Config{}, err
 	}
+	if err := checkModelSpec("confirm", cfg.Confirm); err != nil {
+		return Config{}, err
+	}
 	if err := checkModelSpec("confirmBlocking", cfg.ConfirmBlocking); err != nil {
 		return Config{}, err
 	}
@@ -283,6 +289,9 @@ func mergeFile(dst *Config, src Config) {
 	}
 	if src.ReasoningEffort != "" {
 		dst.ReasoningEffort = src.ReasoningEffort
+	}
+	if src.Confirm != "" {
+		dst.Confirm = src.Confirm
 	}
 	if src.ConfirmBlocking != "" {
 		dst.ConfirmBlocking = src.ConfirmBlocking
@@ -376,6 +385,9 @@ func mergeEnv(cfg *Config) error {
 	}
 	if v := os.Getenv("PRISM_REASONING_EFFORT"); v != "" {
 		cfg.ReasoningEffort = v
+	}
+	if v := os.Getenv("PRISM_CONFIRM"); v != "" {
+		cfg.Confirm = v
 	}
 	if v := os.Getenv("PRISM_CONFIRM_BLOCKING"); v != "" {
 		cfg.ConfirmBlocking = v
@@ -474,6 +486,9 @@ func mergeOverrides(cfg *Config, overrides map[string]string) {
 	if v, ok := overrides["reasoningEffort"]; ok && v != "" {
 		cfg.ReasoningEffort = v
 	}
+	if v, ok := overrides["confirm"]; ok && v != "" {
+		cfg.Confirm = v
+	}
 	if v, ok := overrides["confirmBlocking"]; ok && v != "" {
 		cfg.ConfirmBlocking = v
 	}
@@ -553,6 +568,11 @@ func SetField(cfg *Config, key, value string) error {
 			return err
 		}
 		cfg.MinSeverity = value
+	case "confirm":
+		if err := checkModelSpec("confirm", value); err != nil {
+			return err
+		}
+		cfg.Confirm = value
 	case "confirmBlocking":
 		if err := checkModelSpec("confirmBlocking", value); err != nil {
 			return err

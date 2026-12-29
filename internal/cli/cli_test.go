@@ -29,6 +29,7 @@ func resetFlags() {
 	flagIntent = ""
 	flagReasoningEffort = ""
 	flagConfirmBlocking = ""
+	flagConfirm = ""
 	flagMaxFindings = 0
 	flagRules = ""
 	flagBaseline = ""

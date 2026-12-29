@@ -25,21 +25,44 @@ type Spec struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Effort   string `json:"effort,omitempty"`
+	// Confirm is the provider:model that checks the model's findings; ""
+	// for none.
+	Confirm string `json:"confirm,omitempty"`
 }
 
-// String is the spec as ParseSpec reads it: provider:model[@effort].
+// String is the spec as ParseSpec reads it:
+// provider:model[@effort][+provider:model].
 func (s Spec) String() string {
 	out := s.Provider + ":" + s.Model
 	if s.Effort != "" {
 		out += "@" + s.Effort
+	}
+	if s.Confirm != "" {
+		out += "+" + s.Confirm
 	}
 	return out
 }
 
 // ParseSpec reads "provider:model" or "provider:model@effort". The provider
 // ends at the first ':' (OpenRouter ids such as "x/y:free" keep theirs) and
-// the effort starts at the last '@'.
+// the effort starts at the last '@'. A second "+provider:model" checks the
+// first model's findings, at the same effort.
 func ParseSpec(s string) (Spec, error) {
+	if i := strings.LastIndex(s, "+"); i >= 0 && strings.Contains(s[i:], ":") {
+		checker, err := ParseSpec(s[i+1:])
+		if err != nil {
+			return Spec{}, err
+		}
+		if checker.Effort != "" {
+			return Spec{}, fmt.Errorf("model %q: the checker runs at the first model's effort, so it takes no @effort", s)
+		}
+		spec, err := ParseSpec(s[:i])
+		if spec.Confirm != "" {
+			return Spec{}, fmt.Errorf("model %q: want one checker", s)
+		}
+		spec.Confirm = checker.String()
+		return spec, err
+	}
 	provider, model, ok := strings.Cut(strings.TrimSpace(s), ":")
 	if !ok || provider == "" || model == "" {
 		return Spec{}, fmt.Errorf("model %q: want provider:model or provider:model@effort", s)
@@ -103,6 +126,9 @@ type Result struct {
 	// the medium and high ones on a control case.
 	Extra          int `json:"extra"`
 	FalsePositives int `json:"falsePositives"`
+	// Unchecked is the score before the checker (Spec.Confirm) took out what
+	// it refuted; nil without one.
+	Unchecked *Unchecked `json:"unchecked,omitempty"`
 	// Hits counts the seeded bugs caught: findings that repeat a caught bug
 	// are noise to whoever reads the review, so they count against
 	// precision.
@@ -112,6 +138,18 @@ type Result struct {
 	Skipped   []review.Skip    `json:"skipped,omitempty"`
 	Error     string           `json:"error,omitempty"`
 	Findings  []review.Finding `json:"findings"`
+}
+
+// Unchecked is how a model's findings score without the checker's verdicts.
+// It comes from the same reviews, so the difference is the checker's alone.
+type Unchecked struct {
+	Refuted        int     `json:"refuted"`
+	Caught         int     `json:"caught"`
+	Hits           int     `json:"hits"`
+	BuggyFindings  int     `json:"buggyFindings"`
+	FalsePositives int     `json:"falsePositives"`
+	Precision      float64 `json:"precision,omitempty"` // of a summary
+	F1             float64 `json:"f1,omitempty"`        // of a summary
 }
 
 // Failed reports whether the review errored or did not cover the case.
@@ -139,9 +177,11 @@ type Summary struct {
 	BuggyFindings  int     `json:"buggyFindings"`
 	Extra          int     `json:"extra"`
 	FalsePositives int     `json:"falsePositives"`
-	Controls       int     `json:"controls"`
-	MedianMs       int64   `json:"medianMs"`
-	MaxMs          int64   `json:"maxMs"`
+	// Unchecked is the same reviews without the checker; nil without one.
+	Unchecked *Unchecked `json:"unchecked,omitempty"`
+	Controls  int        `json:"controls"`
+	MedianMs  int64      `json:"medianMs"`
+	MaxMs     int64      `json:"maxMs"`
 	providers.Usage
 	// CostUSD is the total cost; nil when any review's cost is unknown.
 	CostUSD *float64 `json:"costUSD,omitempty"`
@@ -390,13 +430,13 @@ const stopAfterRefusals = 2
 
 // reviewConfig is base set up to review as spec, and nothing else: no
 // cache (every review is a real call), no baseline, rules, fallback,
-// compare or second opinion, and no severity floor, so the model alone is
-// measured. Calibration reads its feedback log from the cache dir, which is
+// compare or severity floor, and no second opinion but spec's own, so the
+// spec alone is measured. Calibration reads its feedback log from the cache dir, which is
 // a fresh one under tmp.
 func reviewConfig(base config.Config, spec Spec, tmp string) config.Config {
 	cfg := base
 	cfg.Provider, cfg.Model, cfg.ReasoningEffort = spec.Provider, spec.Model, spec.Effort
-	cfg.Compare, cfg.Fallback, cfg.ConfirmBlocking = nil, "", ""
+	cfg.Compare, cfg.Fallback, cfg.ConfirmBlocking, cfg.Confirm = nil, "", "", spec.Confirm
 	cfg.MinSeverity, cfg.RulesFile, cfg.BaselineFile = "", "", "none"
 	cfg.Include, cfg.Exclude, cfg.Privacy.RedactPaths = nil, nil, nil
 	cfg.Cache.Enabled = config.Bool(false)
@@ -448,6 +488,23 @@ func evaluate(ctx context.Context, reviewFn func(context.Context, gitctx.DiffRes
 	r.Extra = len(m.Extra)
 	r.Hits = m.Hits
 	r.FalsePositives = m.FalsePositives(c)
+	if u := report.Coverage.Confirm; spec.Confirm != "" {
+		all := slices.Clone(report.Findings)
+		for _, d := range report.Discarded {
+			if d.Refuted {
+				all = append(all, d.Finding)
+			}
+		}
+		before := Score(c, all)
+		r.Unchecked = &Unchecked{Refuted: len(all) - len(report.Findings), Caught: len(before.Caught), Hits: before.Hits, FalsePositives: before.FalsePositives(c)}
+		if !c.Control() {
+			r.Unchecked.BuggyFindings = len(all)
+		}
+		if u != nil && u.Failed > 0 {
+			r.Complete = false
+			r.Skipped = append(slices.Clone(r.Skipped), review.Skip{Target: "confirm", Reason: fmt.Sprintf("%d check(s) of a finding failed", u.Failed)})
+		}
+	}
 	return r, nil
 }
 
@@ -497,6 +554,16 @@ func Summarize(results []Result, specs []Spec) []Summary {
 				s.BuggyFindings += len(r.Findings)
 			}
 		}
+		if u := r.Unchecked; u != nil {
+			if s.Unchecked == nil {
+				s.Unchecked = &Unchecked{}
+			}
+			s.Unchecked.Refuted += u.Refuted
+			s.Unchecked.Caught += u.Caught
+			s.Unchecked.Hits += u.Hits
+			s.Unchecked.BuggyFindings += u.BuggyFindings
+			s.Unchecked.FalsePositives += u.FalsePositives
+		}
 		s.CaughtBlocking += len(r.CaughtBlocking)
 		s.Extra += r.Extra
 		s.FalsePositives += r.FalsePositives
@@ -521,14 +588,9 @@ func Summarize(results []Result, specs []Spec) []Summary {
 			continue
 		}
 		byKey[spec] = nil // a spec listed twice is summarized once
-		if s.Expected > 0 {
-			s.Recall = float64(s.Caught) / float64(s.Expected)
-		}
-		if s.BuggyFindings > 0 {
-			s.Precision = float64(s.Hits) / float64(s.BuggyFindings)
-		}
-		if s.Recall+s.Precision > 0 {
-			s.F1 = 2 * s.Recall * s.Precision / (s.Recall + s.Precision)
+		s.Recall, s.Precision, s.F1 = rates(s.Caught, s.Expected, s.Hits, s.BuggyFindings)
+		if u := s.Unchecked; u != nil {
+			_, u.Precision, u.F1 = rates(u.Caught, s.Expected, u.Hits, u.BuggyFindings)
 		}
 		if w := walls[spec]; len(w) > 0 {
 			slices.Sort(w)
@@ -550,6 +612,20 @@ func Summarize(results []Result, specs []Spec) []Summary {
 		)
 	})
 	return out
+}
+
+// rates are the recall, precision and F1 of the counts.
+func rates(caught, expected, hits, findings int) (recall, precision, f1 float64) {
+	if expected > 0 {
+		recall = float64(caught) / float64(expected)
+	}
+	if findings > 0 {
+		precision = float64(hits) / float64(findings)
+	}
+	if recall+precision > 0 {
+		f1 = 2 * recall * precision / (recall + precision)
+	}
+	return recall, precision, f1
 }
 
 // compareCost orders known costs cheapest first, and unknown ones last.
@@ -578,7 +654,14 @@ func withCatalogPrices(ctx context.Context, configured map[string]config.Price, 
 		prices = map[string]config.Price{}
 	}
 	var catalog map[string]providers.ModelPrice
+	var models []Spec
 	for _, s := range specs {
+		models = append(models, s)
+		if checker, err := ParseSpec(s.Confirm); err == nil {
+			models = append(models, checker)
+		}
+	}
+	for _, s := range models {
 		key := s.Provider + ":" + s.Model
 		if _, ok := prices[key]; ok || s.Provider != "wafer" {
 			continue
