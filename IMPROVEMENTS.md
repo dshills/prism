@@ -547,7 +547,7 @@ The glob matching already exists in `diffutil`. For each chunk, the prompt build
 
 **Problem:** #21 checks only blocking findings, and nothing measured whether a checker helps.
 
-**Status:** Done. `--confirm provider:model`, and `prism eval` scores a reviewer and checker pair against the same reviews without the checker. **Open:** a paid run to choose a pair.
+**Status:** Done. `--confirm provider:model`, and `prism eval` scores a reviewer and checker pair against the same reviews without the checker. Measured on 2026-12-29 with two models checking each other: 1 of 327 findings refuted, no score changed (docs/eval.md). **Open:** the checker is told to confirm whenever it can't tell, which may be too lenient.
 
 ### 30. Review by the repository's own guidelines (DONE)
 
@@ -559,7 +559,7 @@ The glob matching already exists in `diffutil`. For each chunk, the prompt build
 
 **Problem:** a wrong unit, a lock taken twice or a broken caller can't be seen in the diff.
 
-**Status:** Done. `--related-code`, off by default, and six `context` eval cases that need it. **Open:** a paid run to decide the default.
+**Status:** Done. `--related-code`, off by default, and six `context` eval cases that need it. Measured on 2026-12-29: context bugs caught went from 10 of 40 to 40 of 40 across two models, with the rest of the corpus about level (docs/eval.md).
 
 ---
 

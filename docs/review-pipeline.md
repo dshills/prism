@@ -46,7 +46,7 @@ Each part of the review gets at most 8 KB, for reference only: findings are stil
 
 The code comes from the tree the change leads to: the commit reviewed, the index for `staged`, or the working tree. `exclude`, `privacy.redactPaths` and secret redaction apply to it, and `--paths` doesn't, since the point is to look outside the change. A cached review is replayed only while its related code is the same. `coverage.relatedExcerpts` counts the excerpts.
 
-It is off by default because it costs input tokens, and what it does for accuracy hasn't been measured with paid runs yet. `prism eval --related-code` measures it. Snippets, codebase reviews and `prism github` don't use it.
+It is off by default. [The eval results](eval.md#checkers-and-related-code) show what it does for two models, and `prism eval --related-code` measures others. Snippets, codebase reviews and `prism github` don't use it.
 
 ## Language Guidance
 

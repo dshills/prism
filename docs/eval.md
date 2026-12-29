@@ -38,7 +38,7 @@ prism eval --dry-run --models openrouter:openai/gpt-6-luna-pro   # how many revi
 
 ## Benchmark Results
 
-These results predate the context cases, so they cover 34 of the corpus's 40 cases.
+The first two tables predate the context cases, so they cover 34 of the corpus's 40 cases.
 
 `prism eval` runs from 2026-12-03 to 2026-12-11. Every model was reached through OpenRouter at its default reasoning effort and reviewed the full corpus twice: 68 reviews and 80 seeded bugs each (50 easy, 30 hard). The top 6 practical models (`google/gemini-3.8-flash`, `openai/gpt-6-luna-pro`, `reflection/beam-1.0-501b-a23b`, `anthropic/claude-opus-5.5`, `anthropic/claude-haiku-5.5`, and `openai/gpt-6.1-terra`) were re-run on `v0.10.0` (`--parallel 12`, 15-minute timeout). Rows are sorted by F1.
 
@@ -84,3 +84,27 @@ Additional models evaluated on `v0.10.0` through OpenRouter (`--runs 1`, `--para
 | `minimax/minimax-m4` | 0.46 | 98% | 31% | 25/25 | 14/15 | 3 | 1/34 | 168s | ≥$0.0716 |
 | `deepseek/deepseek-v4.1-flash-1214` | 0.45 | 100% | 29% | 25/25 | 15/15 | 4 | 0/34 | 42s | $0.0036 |
 | `stepfun/step-5` | 0.29 | 53% | 20% | 14/25 | 7/15 | 5 | 0/34 | 20s | $0.0065 |
+
+### Checkers and Related Code
+
+Run on 2026-12-29 through OpenRouter at default reasoning effort, on the full corpus with the context cases (`--runs 2`, `--parallel 12`): 80 reviews and 90 seeded bugs per row, with false positives counted across 8 control reviews. In the `--confirm` rows, each model's findings were checked by the other. The checks refuted 1 of 327 findings, which changed no score. They ran on the same reviews as the plain rows, whose cost was not measured separately.
+
+| Model | Setting | F1 | Bugs caught | Precision | Easy | Hard | Context | False positives | Cost per review |
+|---|---|---|---|---|---|---|---|---|---|
+| `openai/gpt-6-luna-pro` | plain | 0.73 | 83% | 65% | 48/50 | 26/30 | 1/10 | 5 | — |
+| `openai/gpt-6-luna-pro` | `--confirm` (`gpt-6.1-terra`) | 0.73 | 83% | 65% | 48/50 | 26/30 | 1/10 | 5 | $0.0053 |
+| `openai/gpt-6-luna-pro` | `--related-code` | 0.85 | 98% | 75% | 50/50 | 28/30 | 10/10 | 7 | $0.0029 |
+| `openai/gpt-6.1-terra` | plain | 0.59 | 92% | 44% | 50/50 | 30/30 | 3/10 | 13 | — |
+| `openai/gpt-6.1-terra` | `--confirm` (`gpt-6-luna-pro`) | 0.59 | 92% | 44% | 50/50 | 30/30 | 3/10 | 13 | $0.0087 |
+| `openai/gpt-6.1-terra` | `--related-code` | 0.59 | 100% | 42% | 50/50 | 30/30 | 10/10 | 13 | $0.0072 |
+
+The context cases again (`--tier context --runs 4`): 24 reviews and 20 seeded bugs per row, with 4 control reviews.
+
+| Model | Setting | Bugs caught | False positives | Cost per review |
+|---|---|---|---|---|
+| `openai/gpt-6-luna-pro` | plain | 4/20 | 5 | $0.0013 |
+| `openai/gpt-6-luna-pro` | `--related-code` | 20/20 | 2 | $0.0016 |
+| `openai/gpt-6.1-terra` | plain | 6/20 | 4 | $0.0023 |
+| `openai/gpt-6.1-terra` | `--related-code` | 20/20 | 0 | $0.0024 |
+
+The context tier has only 5 bugs, in small repositories, and was written along with `--related-code`. One of them, `context-evict-lock`, was caught in every round of the second table without related code too.
