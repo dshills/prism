@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -29,14 +30,25 @@ const (
 	// confirmVersion is part of a cached verdict's key: a change to the
 	// prompt or its parsing must not replay verdicts given to the old one.
 	// 2: place shared code block before the variable finding for prefix caching.
-	confirmVersion = 2
+	// 3: a check of every finding also turns down minor ones.
+	confirmVersion = 3
 )
 
 const confirmSystemPrompt = "You are a senior engineer checking one finding from an automated code review before it blocks a change.\n" + confirmTask
 
 // confirmAllSystemPrompt is for a check of every finding, most of which
-// block nothing.
-const confirmAllSystemPrompt = "You are a senior engineer checking one finding from an automated code review before it is reported.\n" + confirmTask
+// block nothing. Reviewers are seldom wrong about the code; what they report
+// too much of is true but of no use, so this asks about that too.
+const confirmAllSystemPrompt = `You are a senior engineer checking one finding from an automated code review before it is reported. The author should hear only about real defects in this change.
+
+Work out the situation in which the finding would bite: who does what, with which values. Then give one verdict:
+- "refute": the finding is wrong. The code does not do what it claims, or the code shown already handles it.
+- "minor": the finding may be true, but it is not worth the author's time. Its situation is one that nothing here suggests will happen: a caller misusing the code (such as passing nil where a value is plainly expected), numbers far beyond what the data would hold, a dependency behaving oddly. Or it asks for more than the change sets out to do: hardening, tuning, a stricter check, a nicer error, another design. Or the change did not introduce it.
+- "confirm": the code is used as intended, with ordinary inputs, load and failures, and the result is wrong: bad output, lost or duplicated data, a crash, a deadlock, a leak, or access that should be denied. Breaking a rule that the code, its comments or its callers state is also a confirm.
+
+Where the finding relies on code you are not shown, take its description of that code as true. Severity and confident wording are no evidence. When you are torn between minor and confirm, ask whether the author would fix it before merging: if so, confirm.
+
+Respond with only a JSON object: {"reason": "one or two sentences", "verdict": "confirm", "minor" or "refute"}.`
 
 const confirmTask = `
 
@@ -54,6 +66,17 @@ var confirmOutput = &providers.Output{
 	Schema: &providers.Schema{Type: "object", Properties: []providers.Property{
 		{Name: "verdict", Schema: &providers.Schema{Type: "string", Enum: []string{"confirm", "refute"}}},
 		{Name: "reason", Schema: &providers.Schema{Type: "string"}},
+	}},
+}
+
+// confirmAllOutput is the same for confirmAllSystemPrompt. The reason comes
+// first, so that the verdict follows from it.
+var confirmAllOutput = &providers.Output{
+	Name:        "verdict",
+	Description: "Whether the review finding is correct and worth reporting.",
+	Schema: &providers.Schema{Type: "object", Properties: []providers.Property{
+		{Name: "reason", Schema: &providers.Schema{Type: "string"}},
+		{Name: "verdict", Schema: &providers.Schema{Type: "string", Enum: []string{"confirm", "minor", "refute"}}},
 	}},
 }
 
@@ -81,6 +104,7 @@ type verdict struct {
 type confirmation struct {
 	setting, spec string
 	system        string
+	output        *providers.Output
 	limit         int
 	applies       func(Finding) bool
 }
@@ -89,10 +113,10 @@ type confirmation struct {
 func confirmationFor(cfg config.Config) (c confirmation, ok bool) {
 	switch {
 	case cfg.Confirm != "":
-		return confirmation{"confirm", cfg.Confirm, confirmAllSystemPrompt, maxConfirmationsAll,
+		return confirmation{"confirm", cfg.Confirm, confirmAllSystemPrompt, confirmAllOutput, maxConfirmationsAll,
 			func(Finding) bool { return true }}, true
 	case cfg.ConfirmBlocking != "" && cfg.FailOn != "" && cfg.FailOn != "none":
-		return confirmation{"confirmBlocking", cfg.ConfirmBlocking, confirmSystemPrompt, maxConfirmations,
+		return confirmation{"confirmBlocking", cfg.ConfirmBlocking, confirmSystemPrompt, confirmOutput, maxConfirmations,
 			func(f Finding) bool { return MeetsThreshold(f.Severity, cfg.FailOn) }}, true
 	}
 	return confirmation{}, false
@@ -176,9 +200,12 @@ func confirmFindings(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 				user:      user,
 				prefix:    code,
 				maxTokens: confirmMaxTokens(cfg.ReasoningEffort),
-				output:    confirmOutput,
+				output:    want.output,
 			}, func(content string) (err error) {
 				r.v, err = parseVerdict(content)
+				if err == nil && r.v.Verdict == "minor" && want.setting != "confirm" {
+					err = errors.New("minor is not an answer to whether a finding is correct")
+				}
 				return err
 			})
 		}(n, findings[i])
@@ -201,9 +228,13 @@ func confirmFindings(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 			continue
 		}
 		use.Checked++
-		if r.v.Verdict == "refute" {
+		switch r.v.Verdict {
+		case "refute":
 			use.Refuted++
-			refuted[i] = r.v.Reason
+			refuted[i] = fmt.Sprintf("refuted by %s: %s", want.spec, r.v.Reason)
+		case "minor":
+			use.Refuted++
+			refuted[i] = fmt.Sprintf("minor according to %s: %s", want.spec, r.v.Reason)
 		}
 	}
 	cov.Confirm = use
@@ -212,7 +243,7 @@ func confirmFindings(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 	var discarded []Discard
 	for i, f := range findings {
 		if reason, ok := refuted[i]; ok {
-			discarded = append(discarded, Discard{Finding: f, Reason: fmt.Sprintf("refuted by %s: %s", want.spec, reason), Refuted: true})
+			discarded = append(discarded, Discard{Finding: f, Reason: reason, Refuted: true})
 			continue
 		}
 		kept = append(kept, f)
@@ -353,15 +384,16 @@ func lineOffset(section string, line int) int {
 }
 
 // parseVerdict reads a verdict object, fenced or not. Anything else is an
-// error, including a verdict that is neither confirm nor refute.
+// error, including a verdict that is none of confirm, refute and minor.
 func parseVerdict(content string) (verdict, error) {
 	var v verdict
 	if err := json.Unmarshal([]byte(unfence(content)), &v); err != nil {
 		return verdict{}, err
 	}
 	v.Verdict = strings.ToLower(strings.TrimSpace(v.Verdict))
-	if v.Verdict != "confirm" && v.Verdict != "refute" {
-		return verdict{}, fmt.Errorf("unknown verdict %q", v.Verdict)
+	switch v.Verdict {
+	case "confirm", "refute", "minor":
+		return v, nil
 	}
-	return v, nil
+	return verdict{}, fmt.Errorf("unknown verdict %q", v.Verdict)
 }
