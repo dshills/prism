@@ -299,3 +299,28 @@ func TestParseRemoteURL_ErrorHidesToken(t *testing.T) {
 		}
 	}
 }
+
+func TestReadFiles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/git/trees/base":
+			_, _ = w.Write([]byte(`{"tree":[{"path":"REVIEW.md","type":"blob","sha":"1"},{"path":"a.go","type":"blob","sha":"2"},{"path":"CLAUDE.md","type":"tree","sha":"3"}]}`))
+		case "/repos/o/r/git/blobs/1":
+			_, _ = w.Write([]byte("Be strict."))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("GITHUB_TOKEN", "t")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ReadFiles(context.Background(), "o", "r", "base", []string{"REVIEW.md", "CLAUDE.md", "AGENTS.md"})
+	if err != nil || len(got) != 1 || got["REVIEW.md"] != "Be strict." {
+		t.Errorf("got %v, %v", got, err)
+	}
+}

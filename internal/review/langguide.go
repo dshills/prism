@@ -118,13 +118,13 @@ func CodebaseSystemPromptFor(files []string) string {
 // chunk's own (its diff, the rule sets for its paths) comes in the user
 // prompt after it, so a provider's prefix cache can serve the shared part.
 func SystemPromptWithRules(files []string, rules *Rules) string {
-	return systemPrompt + rulesPolicy(rules) + languageGuidance(files)
+	return systemPrompt + rulesPolicy(rules) + guidelinesSection(rules, files) + languageGuidance(files)
 }
 
 // CodebaseSystemPromptWithRules is SystemPromptWithRules for a codebase
 // review.
 func CodebaseSystemPromptWithRules(files []string, rules *Rules) string {
-	return codebaseSystemPromptText + rulesPolicy(rules) + languageGuidance(files)
+	return codebaseSystemPromptText + rulesPolicy(rules) + guidelinesSection(rules, files) + languageGuidance(files)
 }
 
 // rulesPolicy is the top-level rules as a system prompt section.

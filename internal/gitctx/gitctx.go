@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dshills/prism/internal/diffutil"
+	"github.com/dshills/prism/internal/guideline"
 	"github.com/dshills/prism/internal/pathglob"
 )
 
@@ -38,6 +39,8 @@ type DiffOptions struct {
 	// NoUntracked leaves out the files git does not track yet when the
 	// working tree is reviewed.
 	NoUntracked bool
+	// NoGuidelines leaves the repository's guidelines unread.
+	NoGuidelines bool
 }
 
 // DiffResult holds the collected diff and metadata.
@@ -55,6 +58,9 @@ type DiffResult struct {
 	WidenedFiles int
 	// UntrackedFiles counts the reviewed files that git does not track yet.
 	UntrackedFiles int
+	// Guidelines are the repository's own rules for the files, as they were
+	// before the change.
+	Guidelines []guideline.Guideline
 	// Intent is what was asked for, in the words of whoever asked (a task, an
 	// issue, a plan). When set, the change is also checked against it.
 	Intent string
@@ -236,6 +242,9 @@ func collect(ctx context.Context, command []string, mode, rangeStr string, opts 
 		if slices.Contains(r.Files, diffutil.PathFromSection(s)) {
 			r.UntrackedFiles++
 		}
+	}
+	if !opts.NoGuidelines {
+		r.Guidelines = readGuidelines(ctx, m.Root, mode, rangeStr, r.Files)
 	}
 	return r, nil
 }
@@ -565,6 +574,11 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 		files = kept
 	}
 
+	var guidelines []guideline.Guideline
+	if !opts.NoGuidelines {
+		guidelines = readGuidelines(ctx, dir, "codebase", "", files)
+	}
+
 	// Derive a cancellable context so the consumer can abort queued reads.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -666,6 +680,7 @@ func Codebase(ctx context.Context, opts DiffOptions) (DiffResult, error) {
 		Diff:           combined.String(),
 		Files:          includedFiles,
 		Mode:           "codebase",
+		Guidelines:     guidelines,
 		Repo:           meta,
 		TruncatedBytes: truncatedBytes,
 		Excluded:       excluded,

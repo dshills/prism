@@ -151,6 +151,7 @@ func compareCoverage(diff gitctx.DiffResult, reviewers []Reviewer, results []com
 		// smaller than the diff.
 		if len(r.cov.Reviewer) > 0 {
 			c.Files, c.Bytes, c.Excluded = r.cov.Files, r.cov.Bytes, r.cov.Excluded
+			c.Guidelines = r.cov.Guidelines
 			break
 		}
 	}

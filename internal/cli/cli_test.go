@@ -35,6 +35,7 @@ func resetFlags() {
 	flagBaseline = ""
 	flagFallback = ""
 	flagNoAutoExclude = false
+	flagNoRepoRules = false
 	flagNoFunctionContext = false
 	flagSince, flagOnlyNew, priorReview = "", false, nil
 	flagNoRedact = false

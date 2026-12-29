@@ -62,6 +62,7 @@ All review subcommands (and `prism github`) accept these flags:
 | `--rules` | Rules file path | |
 | `--no-function-context` | Keep plain hunks instead of widening them to their enclosing functions | `false` |
 | `--no-untracked` | Leave out new files git does not track yet when reviewing the working tree | `false` |
+| `--no-repo-rules` | Do not give the reviewer [the repository's own guidelines](rules-and-triage.md#the-repositorys-own-guidelines) | `false` |
 | `--no-auto-exclude` | Review lockfiles, generated code, minified assets, snapshots and deletions too | `false` |
 | `--no-verify-findings` | Report findings without [checking them against the code](review-pipeline.md#finding-verification) | `false` |
 | `--since` | Compare with an earlier review: a prism JSON report, a SARIF log, or `last` (this repo's last review) | |
@@ -144,7 +145,7 @@ Create a default config:
 prism config init
 ```
 
-`prism config set` takes `provider`, `model`, `format`, `failOn`, `minSeverity`, `confirm`, `confirmBlocking`, `reasoningEffort`, `maxFindings`, `contextLines`, `maxDiffBytes`, `chunkBytes`, `functionContext`, `autoExclude`, `untracked`, `verifyFindings`, `rulesFile`, `baselineFile` and `fallback`. Edit the file for the others, including lists and everything under `prices`, `cache` and `privacy`.
+`prism config set` takes `provider`, `model`, `format`, `failOn`, `minSeverity`, `confirm`, `confirmBlocking`, `reasoningEffort`, `maxFindings`, `contextLines`, `maxDiffBytes`, `chunkBytes`, `functionContext`, `autoExclude`, `untracked`, `repoRules`, `verifyFindings`, `rulesFile`, `baselineFile` and `fallback`. Edit the file for the others, including lists and everything under `prices`, `cache` and `privacy`.
 
 Example `config.json`:
 ```json
@@ -171,6 +172,7 @@ Example `config.json`:
   "fallback": "",
   "autoExclude": true,
   "untracked": true,
+  "repoRules": true,
   "functionContext": true,
   "verifyFindings": true,
   "prices": {},
@@ -206,6 +208,7 @@ Example `config.json`:
 | `PRISM_FUNCTION_CONTEXT` | `functionContext` — widen hunks to their enclosing functions (default true) |
 | `PRISM_VERIFY_FINDINGS` | `verifyFindings` — check findings against the code before reporting them (default true) |
 | `PRISM_UNTRACKED` | `untracked` — review new files git does not track yet with the working tree (default true) |
+| `PRISM_REPO_RULES` | `repoRules` |
 | `PRISM_AUTO_EXCLUDE` | `autoExclude` — leave out files not worth reviewing (default true) |
 | `PRISM_FALLBACK` | `fallback` — `provider:model` used when the primary provider fails |
 | `PRISM_BASELINE_FILE` | `baselineFile` — baseline path, relative to the repo root (`none` turns it off) |

@@ -81,7 +81,10 @@ type ReviewOptions struct {
 	Intent string
 	// Untracked reviews files git does not track yet with the working tree's
 	// other changes; nil means true.
-	Untracked       *bool
+	Untracked *bool
+	// RepoRules gives the reviewer the repository's own guidelines
+	// (REVIEW.md, AGENTS.md, CLAUDE.md); nil means true.
+	RepoRules       *bool
 	CacheEnabled    *bool
 	CacheDir        string
 	CacheTTLSeconds int
@@ -271,6 +274,9 @@ func configFromOptions(opts ReviewOptions) config.Config {
 	}
 	if opts.Untracked != nil {
 		cfg.Untracked = config.Bool(*opts.Untracked)
+	}
+	if opts.RepoRules != nil {
+		cfg.RepoRules = config.Bool(*opts.RepoRules)
 	}
 	if opts.CacheEnabled != nil {
 		cfg.Cache.Enabled = config.Bool(*opts.CacheEnabled)

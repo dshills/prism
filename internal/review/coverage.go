@@ -3,6 +3,7 @@ package review
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/dshills/prism/internal/gitctx"
@@ -56,6 +57,9 @@ type Coverage struct {
 	Fallback *FallbackUse `json:"fallback,omitempty"`
 	// Confirm records the second-opinion check of findings, when one ran.
 	Confirm *ConfirmUse `json:"confirm,omitempty"`
+	// Guidelines are the files with the repository's own rules that the
+	// reviewer was given.
+	Guidelines []string `json:"guidelines,omitempty"`
 	// Intent records the check of the change against what was asked for,
 	// when one was made.
 	Intent         *IntentUse `json:"intent,omitempty"`
@@ -135,6 +139,11 @@ func (c *Coverage) Add(o Coverage, first bool) {
 		c.Fallback = o.Fallback
 	}
 	c.Confirm = c.Confirm.plus(o.Confirm)
+	for _, g := range o.Guidelines {
+		if !slices.Contains(c.Guidelines, g) {
+			c.Guidelines = append(c.Guidelines, g)
+		}
+	}
 	c.TruncatedBytes += o.TruncatedBytes
 	c.Skipped = append(c.Skipped, o.Skipped...)
 	if first {
@@ -239,6 +248,15 @@ func (c Coverage) IncompleteLine() string {
 		parts = append(parts, s.Target+": "+s.Reason)
 	}
 	return "INCOMPLETE: not everything was reviewed — " + strings.Join(parts, "; ")
+}
+
+// GuidelinesLine names the repository's guidelines that the reviewer was
+// given, or is empty when there were none.
+func (c Coverage) GuidelinesLine() string {
+	if len(c.Guidelines) == 0 {
+		return ""
+	}
+	return "Repository guidelines applied: " + strings.Join(c.Guidelines, ", ")
 }
 
 // ConfirmLine says what became of the second-opinion check, or is empty when

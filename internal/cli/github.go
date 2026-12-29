@@ -9,6 +9,7 @@ import (
 	"github.com/dshills/prism/internal/config"
 	"github.com/dshills/prism/internal/gitctx"
 	"github.com/dshills/prism/internal/github"
+	"github.com/dshills/prism/internal/guideline"
 	"github.com/dshills/prism/internal/output"
 	"github.com/dshills/prism/internal/providers"
 	"github.com/spf13/cobra"
@@ -81,13 +82,29 @@ var githubCmd = &cobra.Command{
 		diffResult := gitctx.FromDiff(diff, "github-pr", fmt.Sprintf("#%d", prNumber), buildDiffOpts(cfg))
 
 		diffResult.Intent = intent
-		if flagIntent == intentPR {
-			pr, err := ghClient.GetPR(ctx, owner, repo, prNumber)
-			if err != nil {
+		var pr github.PullRequest
+		if flagIntent == intentPR || cfg.ShouldRepoRules() {
+			pr, err = ghClient.GetPR(ctx, owner, repo, prNumber)
+			if err != nil && flagIntent == intentPR {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				exitCode = ExitRuntimeError
 				return nil
 			}
+		}
+		if cfg.ShouldRepoRules() {
+			// The base branch's rules, so a pull request cannot loosen the
+			// ones it is reviewed by.
+			paths := guideline.Candidates(diffResult.Files)
+			var text map[string]string
+			if err == nil {
+				text, err = ghClient.ReadFiles(ctx, owner, repo, pr.Base.SHA, paths)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: reviewing without the repository's guidelines: %v\n", err)
+			}
+			diffResult.Guidelines = guideline.Select(paths, text)
+		}
+		if flagIntent == intentPR {
 			if diffResult.Intent, err = checkedIntent(pr.Title + "\n\n" + pr.Body); err != nil {
 				return err
 			}

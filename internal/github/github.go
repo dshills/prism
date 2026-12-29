@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,6 +89,44 @@ func (c *Client) getPR(ctx context.Context, owner, repo string, prNumber int, ac
 		return "", fmt.Errorf("GitHub API error (status %d): %s", status, body)
 	}
 	return body, nil
+}
+
+// ReadFiles reads the text of the files at paths as they are at ref. Paths
+// that ref does not have are left out.
+func (c *Client) ReadFiles(ctx context.Context, owner, repo, ref string, paths []string) (map[string]string, error) {
+	base := fmt.Sprintf("/repos/%s/%s", owner, repo)
+	status, body, err := c.get(ctx, base+"/git/trees/"+url.PathEscape(ref)+"?recursive=1", "application/vnd.github+json")
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("GitHub API error (status %d)", status)
+	}
+	var tree struct {
+		Tree []struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+			SHA  string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(body), &tree)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listing files at %s: %w", ref, err)
+	}
+	out := map[string]string{}
+	for _, f := range tree.Tree {
+		if f.Type != "blob" || !slices.Contains(paths, f.Path) {
+			continue
+		}
+		status, text, err := c.get(ctx, base+"/git/blobs/"+f.SHA, "application/vnd.github.raw+json")
+		if err == nil && status != http.StatusOK {
+			err = fmt.Errorf("GitHub API error (status %d)", status)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", f.Path, err)
+		}
+		out[f.Path] = text
+	}
+	return out, nil
 }
 
 // get is one API request's status and body.

@@ -81,6 +81,9 @@ func runCodebaseWithFileCache(
 	// Step 3: Split into per-file sections.
 	sections := diffutil.SplitSections(redactedDiff)
 
+	rules = rules.with(guidelinesFor(diff, cfg.Config))
+	cov.Guidelines = rules.guidelineNames()
+
 	maxPerFile := cfg.MaxFindingsPerFile
 	codebaseBuilder := func(chunkDiff string, files []string, c config.Config, r *Rules) (string, string) {
 		return CodebaseSystemPromptWithRules(files, r), BuildCodebaseUserPrompt(chunkDiff, files, c.MaxFindings, maxPerFile, c.FailOn, c.MinSeverity, r)

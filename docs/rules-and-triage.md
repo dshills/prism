@@ -107,6 +107,19 @@ prism review staged --rules rules.json
 - **Overrides:** severity overrides are applied by each finding's own file.
 - **List form:** the file can also be a list of sets, with no top-level rules.
 
+## The Repository's Own Guidelines
+
+Prism gives the reviewer the rules a repository already keeps for its contributors and coding agents, with nothing to set up:
+
+- `REVIEW.md`: all of it. This is the place for rules meant for reviews, including what not to report.
+- `AGENTS.md` and `CLAUDE.md`: only the sections whose headings are about how code should be (review, conventions, style, standards, guidelines, principles, rules, quality, security, invariants), with their subsections.
+
+Files at the root apply to every file, and one in a directory applies to the files under it. At most 12 KB of a file and 16 KB in all are used, `REVIEW.md` first.
+
+The files are read as they were **before the change**: `HEAD` for uncommitted changes, the parent of a commit, the base side of a range, the pull request's base branch. A change that edits them is still reviewed by the old rules, so it can't loosen its own.
+
+`coverage.guidelines` and the report's footer name the files used. They are redacted like the diff, and files under `redactPaths` are not sent. Editing one means the next review isn't replayed from the cache. Turn this off with `repoRules: false` or `--no-repo-rules`. Unlike a rules pack, guidelines don't override severities.
+
 ## GitHub Pull Requests
 
 `prism github <pr>` fetches a pull request's diff, reviews it, and posts the findings as a PR review. It needs `GITHUB_TOKEN`, and the owner and repository come from the git remote unless `--owner` and `--repo` are given.

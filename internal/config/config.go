@@ -55,7 +55,11 @@ type Config struct {
 	// Untracked reviews the files git does not track (and does not ignore)
 	// along with the working tree's other changes. nil means the default,
 	// true.
-	Untracked      *bool  `json:"untracked,omitempty"`
+	Untracked *bool `json:"untracked,omitempty"`
+	// RepoRules gives the reviewer the repository's own guidelines
+	// (REVIEW.md, and the parts of AGENTS.md and CLAUDE.md on how code
+	// should be), as they were before the change. nil means true.
+	RepoRules      *bool  `json:"repoRules,omitempty"`
 	MaxConcurrency int    `json:"maxConcurrency,omitempty"`
 	RateLimitRPM   int    `json:"rateLimitRpm,omitempty"`
 	RulesFile      string `json:"rulesFile,omitempty"`
@@ -326,6 +330,9 @@ func mergeFile(dst *Config, src Config) {
 		v := *src.FunctionContext
 		dst.FunctionContext = &v
 	}
+	if src.RepoRules != nil {
+		dst.RepoRules = Bool(*src.RepoRules)
+	}
 	if src.Untracked != nil {
 		v := *src.Untracked
 		dst.Untracked = &v
@@ -433,6 +440,13 @@ func mergeEnv(cfg *Config) error {
 		}
 		cfg.Untracked = &b
 	}
+	if v := os.Getenv("PRISM_REPO_RULES"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("PRISM_REPO_RULES must be true or false, got %q", v)
+		}
+		cfg.RepoRules = &b
+	}
 	if v := os.Getenv("PRISM_AUTO_EXCLUDE"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -515,6 +529,11 @@ func mergeOverrides(cfg *Config, overrides map[string]string) {
 	if v, ok := overrides["untracked"]; ok && v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			cfg.Untracked = &b
+		}
+	}
+	if v, ok := overrides["repoRules"]; ok && v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.RepoRules = &b
 		}
 	}
 	if v, ok := overrides["autoExclude"]; ok && v != "" {
@@ -613,6 +632,12 @@ func SetField(cfg *Config, key, value string) error {
 			return fmt.Errorf("untracked must be true or false: %w", err)
 		}
 		cfg.Untracked = &b
+	case "repoRules":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("repoRules must be true or false: %w", err)
+		}
+		cfg.RepoRules = &b
 	case "autoExclude":
 		b, err := strconv.ParseBool(value)
 		if err != nil {
@@ -659,6 +684,12 @@ func (c Config) ShouldFunctionContext() bool {
 // with the working tree; true unless explicitly turned off.
 func (c Config) ShouldUntracked() bool {
 	return c.Untracked == nil || *c.Untracked
+}
+
+// ShouldRepoRules reports whether the reviewer is given the repository's own
+// guidelines; true unless explicitly turned off.
+func (c Config) ShouldRepoRules() bool {
+	return c.RepoRules == nil || *c.RepoRules
 }
 
 // ShouldAutoExclude reports whether files not worth reviewing are left out;

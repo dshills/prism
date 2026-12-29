@@ -78,6 +78,7 @@ func DiffOptionsFromConfig(cfg config.Config) gitctx.DiffOptions {
 		NoAutoExclude:   !cfg.ShouldAutoExclude(),
 		FunctionContext: cfg.ShouldFunctionContext(),
 		NoUntracked:     !cfg.ShouldUntracked(),
+		NoGuidelines:    !cfg.ShouldRepoRules(),
 	}
 }
 
@@ -105,6 +106,11 @@ func promptFingerprint(builder PromptBuilder, cfg config.Config, rules *Rules) s
 		// prompt may leave them out: they are keyed whole instead.
 		sets, _ := json.Marshal(rules.Sets)
 		key += "\x00sets=" + string(sets)
+	}
+	if rules != nil && len(rules.guidelines) > 0 {
+		// So do the guidelines of a directory.
+		guidelines, _ := json.Marshal(rules.guidelines)
+		key += "\x00guidelines=" + string(guidelines)
 	}
 	h := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%x", h[:16])
@@ -357,6 +363,8 @@ func collectFindings(ctx context.Context, diff gitctx.DiffResult, cfg config.Con
 	if err != nil {
 		return nil, cov, 0, false, fmt.Errorf("loading rules: %w", err)
 	}
+	rules = rules.with(guidelinesFor(diff, cfg))
+	cov.Guidelines = rules.guidelineNames()
 	builder := opts.builder
 	sharedSysFn := opts.sharedSysFn
 	if builder == nil {

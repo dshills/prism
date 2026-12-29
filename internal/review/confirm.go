@@ -138,6 +138,8 @@ func confirmFindings(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 		sections[diffutil.PathFromSection(s)] += s
 	}
 
+	guidelines := (*Rules)(nil).with(guidelinesFor(diff, cfg))
+
 	use := &ConfirmUse{Reviewer: Reviewer{Provider: providerName, Model: model}}
 	if len(chosen) > want.limit {
 		use.Unchecked = len(chosen) - want.limit
@@ -164,10 +166,13 @@ func confirmFindings(ctx context.Context, findings []Finding, diff gitctx.DiffRe
 				user = redact.Secrets(user) // the finding's own text too
 				code = redact.Secrets(code)
 			}
+			// A finding can rest on a rule of the repository, which the
+			// code alone would refute.
+			system := want.system + guidelinesSection(guidelines, []string{findingPath(f)})
 			r := &results[n]
 			r.answer = ask.ask(ctx, question{
 				kind:      fmt.Sprintf("confirm=%d", confirmVersion),
-				system:    want.system,
+				system:    system,
 				user:      user,
 				prefix:    code,
 				maxTokens: confirmMaxTokens(cfg.ReasoningEffort),

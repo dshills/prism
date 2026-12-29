@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dshills/prism/internal/guideline"
 	"github.com/dshills/prism/internal/pathglob"
 )
 
@@ -26,6 +27,9 @@ type Rules struct {
 	// Sets are rule sets for parts of the repository, each applied on top
 	// of the top-level rules where its paths match, later sets winning.
 	Sets []Rules `json:"sets,omitempty"`
+
+	// guidelines are the repository's own, in prose (guidelinesFor).
+	guidelines []guideline.Guideline
 }
 
 // Globs is a list of path globs, written in JSON as a list or one string.
