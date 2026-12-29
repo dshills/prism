@@ -177,6 +177,8 @@ func TestOwn(t *testing.T) {
 		"notify 'prism hook run finished'":                                              false,
 		"wrapper prism hook run":                                                        false,
 		"myprism hook run":                                                              false,
+		"prism hook run --fail-on high; notify":                                         false,
+		"prism hook run && notify":                                                      false,
 		"echo a; prism hook run":                                                        false,
 	} {
 		if got := own.MatchString(cmd); got != want {
